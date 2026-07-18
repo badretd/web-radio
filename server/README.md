@@ -37,3 +37,27 @@ Run the phase-one test suite with branch coverage:
 python -m pip install -e ".[test]"
 python -m pytest --cov=server.app --cov-report=term-missing
 ```
+
+## CLI player interface
+
+The installed `web-radio-player` command provides account, station, catalog,
+schedule, offline-window, telemetry, and metrics operations. Start with:
+
+```powershell
+web-radio-player --help
+web-radio-player register owner@example.com
+web-radio-player login owner@example.com
+web-radio-player station-create "My Radio" --timezone UTC
+```
+
+Access and refresh tokens are stored in `.web-radio-profile.json`; protect this
+file as a credential. Use `--profile` for a different location. Catalog folders
+can be published with `catalog-publish`, schedule drafts managed with the
+`draft-*` commands, and offline events queued with `event` then uploaded with
+`events-sync`. Every command supports `--help`.
+
+Run raw-event retention periodically (for example, daily):
+
+```powershell
+web-radio-purge-events
+```

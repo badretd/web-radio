@@ -21,6 +21,7 @@ dependencies = [
 
 [project.scripts]
 web-radio-backup = "server.app.cli:backup"
+web-radio-purge-events = "server.app.cli:purge_events"
 web-radio-player = "player.cli.main:main"
 
 [project.optional-dependencies]

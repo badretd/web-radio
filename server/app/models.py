@@ -167,3 +167,72 @@ class CatalogEntry(Base):
     position: Mapped[int] = mapped_column(Integer)
     snapshot: Mapped[dict] = mapped_column(JSON)
     asset: Mapped[Asset] = relationship()
+
+
+class ScheduleDraft(TimestampMixin, Base):
+    __tablename__ = "schedule_drafts"
+    station_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("stations.id", ondelete="RESTRICT"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, default=0)
+    items: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class ScheduleRevision(Base):
+    __tablename__ = "schedule_revisions"
+    __table_args__ = (UniqueConstraint("station_id", "revision"),)
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    station_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("stations.id", ondelete="RESTRICT"), index=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    catalog_version: Mapped[int] = mapped_column(Integer)
+    covered_from: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    covered_to: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    publisher_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    emergency: Mapped[bool] = mapped_column(default=False)
+    items: Mapped[list["ScheduleItem"]] = relationship(order_by="ScheduleItem.position")
+
+
+class ScheduleItem(Base):
+    __tablename__ = "schedule_items"
+    __table_args__ = (UniqueConstraint("schedule_revision_id", "position"),)
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    schedule_revision_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("schedule_revisions.id", ondelete="RESTRICT"), index=True)
+    asset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assets.id", ondelete="RESTRICT"), index=True)
+    position: Mapped[int] = mapped_column(Integer)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    duration_ms: Mapped[int] = mapped_column(Integer)
+    cue_in_ms: Mapped[int] = mapped_column(Integer, default=0)
+    cue_out_ms: Mapped[int] = mapped_column(Integer)
+    notes: Mapped[str | None] = mapped_column(String(1000))
+    asset_snapshot: Mapped[dict] = mapped_column(JSON)
+
+
+class PlaybackSession(Base):
+    __tablename__ = "playback_sessions"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    station_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("stations.id", ondelete="RESTRICT"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
+    device_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("devices.id", ondelete="RESTRICT"), index=True)
+    app_version: Mapped[str] = mapped_column(String(50))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class PlaybackEvent(Base):
+    __tablename__ = "playback_events"
+    __table_args__ = (
+        UniqueConstraint("playback_session_id", "sequence"),
+        Index("ix_playback_events_station_received", "station_id", "received_at"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    playback_session_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("playback_sessions.id", ondelete="RESTRICT"), index=True)
+    station_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("stations.id", ondelete="RESTRICT"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
+    event_type: Mapped[str] = mapped_column(String(30), index=True)
+    sequence: Mapped[int] = mapped_column(Integer)
+    client_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    schedule_revision_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("schedule_revisions.id", ondelete="RESTRICT"))
+    schedule_item_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("schedule_items.id", ondelete="RESTRICT"))
+    position_ms: Mapped[int | None] = mapped_column(Integer)
+    details: Mapped[dict] = mapped_column(JSON, default=dict)

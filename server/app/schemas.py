@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
@@ -155,3 +155,131 @@ class CatalogManifest(BaseModel):
     version: int
     generated_at: datetime
     assets: list[ManifestAsset]
+
+
+class ScheduleDraftItem(BaseModel):
+    asset_id: uuid.UUID
+    starts_at: datetime
+    duration_ms: int | None = Field(default=None, gt=0)
+    cue_in_ms: int = Field(default=0, ge=0)
+    cue_out_ms: int | None = Field(default=None, gt=0)
+    notes: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("starts_at")
+    @classmethod
+    def require_utc(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("starts_at must include a UTC offset")
+        return value.astimezone(timezone.utc)
+
+
+class ScheduleDraftUpdate(BaseModel):
+    items: list[ScheduleDraftItem] = Field(max_length=10000)
+
+
+class ScheduleDraftView(BaseModel):
+    station_id: uuid.UUID
+    version: int
+    items: list[ScheduleDraftItem]
+
+
+class ScheduleValidation(BaseModel):
+    valid: bool
+    errors: list[dict]
+
+
+class SchedulePublishRequest(BaseModel):
+    emergency: bool = False
+
+
+class ScheduleItemView(ScheduleDraftItem):
+    position: int
+    duration_ms: int
+    cue_out_ms: int
+    asset: ManifestAsset
+
+
+class ScheduleResponse(BaseModel):
+    station_id: uuid.UUID
+    revision_id: uuid.UUID
+    revision: int
+    catalog_version: int
+    covered_from: datetime
+    covered_to: datetime
+    published_at: datetime
+    emergency: bool
+    server_time: datetime
+    items: list[ScheduleItemView]
+
+
+class OfflineEntitlementRequest(BaseModel):
+    revision_id: uuid.UUID
+    allowed_from: datetime
+    allowed_to: datetime
+
+
+class OfflineEntitlementResponse(BaseModel):
+    entitlement: str
+    station_id: uuid.UUID
+    device_id: uuid.UUID
+    revision_id: uuid.UUID
+    allowed_from: datetime
+    allowed_to: datetime
+    public_key: str
+    issuer: str
+
+
+class PlaybackSessionCreate(BaseModel):
+    app_version: str = Field(min_length=1, max_length=50)
+
+
+class PlaybackSessionView(BaseModel):
+    id: uuid.UUID
+    station_id: uuid.UUID
+    started_at: datetime
+    ended_at: datetime | None
+
+
+class PlaybackEventInput(BaseModel):
+    id: uuid.UUID
+    event_type: str = Field(pattern=r"^(session_started|session_ended|item_started|item_completed|item_skipped|missing_asset|decode_error|sync_correction|heartbeat)$")
+    sequence: int = Field(ge=0)
+    client_time: datetime
+    schedule_revision_id: uuid.UUID | None = None
+    schedule_item_id: uuid.UUID | None = None
+    position_ms: int | None = Field(default=None, ge=0)
+    details: dict = Field(default_factory=dict)
+
+
+class PlaybackEventBatch(BaseModel):
+    events: list[PlaybackEventInput] = Field(min_length=1, max_length=500)
+
+
+class PlaybackEventResult(BaseModel):
+    id: uuid.UUID
+    status: str
+
+
+class PlaybackEventBatchResponse(BaseModel):
+    results: list[PlaybackEventResult]
+
+
+class PlaybackSessionEnd(BaseModel):
+    ended_at: datetime | None = None
+
+
+class MetricsResponse(BaseModel):
+    station_id: uuid.UUID
+    unique_listeners: int
+    listening_minutes: float
+    current_listeners: int
+    event_counts: dict[str, int]
+    player_versions: dict[str, int]
+
+
+class HistoryEvent(BaseModel):
+    id: uuid.UUID
+    event_type: str
+    client_time: datetime
+    received_at: datetime
+    position_ms: int | None

@@ -8,9 +8,9 @@ from .config import Settings
 from .errors import ApiError
 from .models import (
     Asset, AssetStatus, AuditEvent, CatalogEntry, CatalogVersion, Device,
-    LoginSession, RefreshToken, User, utcnow,
+    LoginSession, RefreshToken, ScheduleDraft, ScheduleItem, ScheduleRevision, User, utcnow,
 )
-from .schemas import CatalogImportItem
+from .schemas import CatalogImportItem, ScheduleDraftItem
 from .security import TokenManager, keyed_token_hash, new_opaque_token
 
 
@@ -99,6 +99,7 @@ def revoke_device(db: Session, device: Device, actor_user_id: uuid.UUID) -> None
         .where(LoginSession.device_id == device.id, LoginSession.revoked_at.is_(None))
         .values(revoked_at=now)
     )
+    audit(db, "device.revoked", "device", actor_user_id=actor_user_id, target_id=device.id)
 
 
 def asset_snapshot(asset: Asset) -> dict:
@@ -216,10 +217,71 @@ def publish_catalog(
     db.commit()
     db.refresh(catalog)
     return catalog
-    audit(
-        db,
-        "device.revoked",
-        "device",
-        actor_user_id=actor_user_id,
-        target_id=device.id,
+
+
+def validate_schedule(db: Session, station_id: uuid.UUID, items: list[ScheduleDraftItem]) -> tuple[list[dict], list[dict]]:
+    asset_ids = {item.asset_id for item in items}
+    assets = {asset.id: asset for asset in db.scalars(
+        select(Asset).where(Asset.station_id == station_id, Asset.id.in_(asset_ids))
+    ).all()} if asset_ids else {}
+    errors: list[dict] = []
+    normalized: list[dict] = []
+    for position, item in enumerate(sorted(items, key=lambda value: value.starts_at)):
+        asset = assets.get(item.asset_id)
+        if asset is None:
+            errors.append({"position": position, "code": "asset_not_found"})
+            continue
+        if asset.status != AssetStatus.available:
+            errors.append({"position": position, "code": "asset_unavailable"})
+        cue_out = item.cue_out_ms if item.cue_out_ms is not None else asset.duration_ms
+        if cue_out is None or cue_out <= item.cue_in_ms:
+            errors.append({"position": position, "code": "invalid_duration"})
+            continue
+        effective = cue_out - item.cue_in_ms
+        if item.duration_ms is not None and item.duration_ms != effective:
+            errors.append({"position": position, "code": "duration_mismatch"})
+        normalized.append({
+            **item.model_dump(mode="python"), "duration_ms": effective,
+            "cue_out_ms": cue_out, "asset": asset,
+        })
+    for position in range(1, len(normalized)):
+        previous = normalized[position - 1]
+        previous_end = previous["starts_at"] + timedelta(milliseconds=previous["duration_ms"])
+        if normalized[position]["starts_at"] < previous_end:
+            errors.append({"position": position, "code": "items_overlap"})
+    return errors, normalized
+
+
+def publish_schedule(db: Session, station_id: uuid.UUID, publisher_user_id: uuid.UUID, emergency: bool) -> ScheduleRevision:
+    if db.bind and db.bind.dialect.name == "sqlite":
+        db.commit()
+        db.execute(text("BEGIN IMMEDIATE"))
+    draft = db.get(ScheduleDraft, station_id)
+    if draft is None or not draft.items:
+        raise ApiError(422, "empty_schedule", "The schedule draft is empty")
+    items = [ScheduleDraftItem.model_validate(item) for item in draft.items]
+    errors, normalized = validate_schedule(db, station_id, items)
+    if errors:
+        raise ApiError(422, "invalid_schedule", "The schedule cannot be published", {"errors": errors})
+    catalog = latest_catalog(db, station_id)
+    if catalog is None:
+        raise ApiError(422, "catalog_not_published", "A catalog must be published first")
+    latest = db.scalar(select(ScheduleRevision).where(ScheduleRevision.station_id == station_id)
+                       .order_by(ScheduleRevision.revision.desc()).limit(1))
+    revision = ScheduleRevision(
+        station_id=station_id, revision=(latest.revision if latest else 0) + 1,
+        catalog_version=catalog.version, publisher_user_id=publisher_user_id, emergency=emergency,
+        covered_from=normalized[0]["starts_at"],
+        covered_to=normalized[-1]["starts_at"] + timedelta(milliseconds=normalized[-1]["duration_ms"]),
     )
+    db.add(revision)
+    db.flush()
+    for position, item in enumerate(normalized):
+        asset = item.pop("asset")
+        db.add(ScheduleItem(schedule_revision_id=revision.id, position=position,
+                            asset_snapshot=asset_snapshot(asset), **item))
+    audit(db, "schedule.published", "schedule_revision", actor_user_id=publisher_user_id,
+          station_id=station_id, target_id=revision.id, details={"revision": revision.revision})
+    db.commit()
+    db.refresh(revision)
+    return revision

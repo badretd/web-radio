@@ -95,10 +95,35 @@ class TokenManager:
         return payload
 
 
+class OfflineTokenManager:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.private_key = load_or_create_signing_key(settings.offline_key_path)
+        self.public_key = self.private_key.public_key()
+
+    def public_pem(self) -> str:
+        return self.public_key.public_bytes(serialization.Encoding.PEM,
+                                            serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+
+    def create(self, *, station_id: str, device_id: str, revision_id: str,
+               allowed_from: datetime, allowed_to: datetime) -> str:
+        now = datetime.now(timezone.utc)
+        return jwt.encode({
+            "station_id": station_id, "device_id": device_id, "revision_id": revision_id,
+            "allowed_from": allowed_from.isoformat(), "allowed_to": allowed_to.isoformat(), "iat": now,
+            "exp": allowed_to, "iss": self.settings.jwt_issuer, "aud": "web-radio-offline",
+            "type": "offline",
+        }, self.private_key, algorithm="EdDSA", headers={"kid": "offline-primary"})
+
+    def decode(self, token: str) -> dict:
+        return jwt.decode(token, self.public_key, algorithms=["EdDSA"], issuer=self.settings.jwt_issuer,
+                          audience="web-radio-offline", options={"require": ["station_id", "device_id",
+                          "revision_id", "allowed_from", "allowed_to", "exp", "type"]})
+
+
 def new_opaque_token() -> str:
     return secrets.token_urlsafe(32)
 
 
 def keyed_token_hash(token: str, key: str) -> str:
     return hmac.new(key.encode(), token.encode(), hashlib.sha256).hexdigest()
-

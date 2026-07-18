@@ -1,9 +1,31 @@
 import argparse
 import sqlite3
+import argparse
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import get_settings
+
+
+def purge_events() -> None:
+    from sqlalchemy import delete, select
+    from .db import SessionLocal
+    from .models import AuditEvent, PlaybackEvent, Station, utcnow
+    parser = argparse.ArgumentParser(description="Purge playback events past station retention")
+    parser.parse_args()
+    deleted = 0
+    with SessionLocal() as db:
+        for station in db.scalars(select(Station)).all():
+            cutoff = utcnow() - __import__("datetime").timedelta(days=station.retention_days)
+            result = db.execute(delete(PlaybackEvent).where(
+                PlaybackEvent.station_id == station.id, PlaybackEvent.received_at < cutoff))
+            count = result.rowcount or 0
+            deleted += count
+            if count:
+                db.add(AuditEvent(station_id=station.id, actor_user_id=None, action="telemetry.purged",
+                    target_type="retention", target_id=None, details={"deleted_count": count}))
+        db.commit()
+    print(f"Purged {deleted} playback events")
 
 
 def backup() -> None:
