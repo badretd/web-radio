@@ -1,0 +1,61 @@
+import logging
+import time
+import uuid
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+
+from .api import router
+from .config import get_settings
+from .db import database_ready
+from .errors import install_error_handlers
+
+
+settings = get_settings()
+logger = logging.getLogger("web_radio.requests")
+app = FastAPI(title=settings.app_name, version="0.1.0")
+install_error_handlers(app)
+
+if settings.allowed_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.allowed_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "DELETE", "PATCH", "PUT"],
+        allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "If-Match"],
+    )
+
+
+@app.middleware("http")
+async def request_context(request: Request, call_next):  # noqa: ANN001
+    request_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))[:100]
+    request.state.request_id = request_id
+    started = time.perf_counter()
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
+    logger.info(
+        "request_complete",
+        extra={
+            "request_id": request_id,
+            "method": request.method,
+            "path": request.url.path,
+            "status": response.status_code,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+        },
+    )
+    return response
+
+
+@app.get("/health/live", tags=["health"])
+def liveness() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/health/ready", tags=["health"])
+def readiness() -> dict[str, str]:
+    database_ready()
+    return {"status": "ok"}
+
+
+app.include_router(router)
+
