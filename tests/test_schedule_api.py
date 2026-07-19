@@ -37,6 +37,8 @@ def test_draft_concurrency_validation_publish_and_fetch(client, station):
                          "to": (starts + timedelta(hours=1)).isoformat()})
     assert fetched.status_code == 200
     assert fetched.json()["revision"] == 1
+    assert fetched.json()["current_item"] is None
+    assert fetched.json()["next_item"]["asset_id"] == asset_id
     assert fetched.headers["etag"].startswith('"schedule-')
 
 
@@ -54,3 +56,37 @@ def test_schedule_rejects_overlap_and_cross_station_asset(client, station, accou
     result = client.post(url + ":validate", headers=other["headers"]).json()
     assert result["valid"] is False
     assert result["errors"][0]["code"] == "asset_not_found"
+
+
+def test_catalog_shuffle_publishes_no_repeat_cycles_and_auto_extends(client, station):
+    owner, radio = station
+    assets = []
+    for index in range(3):
+        assets.append({"sha256": str(index) * 64, "byte_size": 10,
+                       "duration_ms": 21_600_000, "codec": "mp3",
+                       "kind": "music", "metadata": {"title": f"Track {index}"}})
+    published = client.post(
+        f"/api/v1/stations/{radio['id']}/catalog/imports:publish",
+        headers=owner["headers"], json={"assets": assets})
+    assert published.status_code == 201
+    start = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(minutes=1)
+    configured = client.put(
+        f"/api/v1/stations/{radio['id']}/schedule/catalog-shuffle",
+        headers=owner["headers"],
+        json={"horizon_days": 1, "starts_at": start.isoformat(), "seed": "test-seed"})
+    assert configured.status_code == 200
+    assert configured.json()["enabled"] is True
+    first = client.get(
+        f"/api/v1/stations/{radio['id']}/schedule", headers=owner["headers"],
+        params={"from": start.isoformat(), "to": (start + timedelta(days=1)).isoformat()})
+    ids = [item["asset_id"] for item in first.json()["items"]]
+    assert len(set(ids[:3])) == 3
+    assert ids[2] != ids[3]
+    covered_to = datetime.fromisoformat(first.json()["covered_to"].replace("Z", "+00:00"))
+    extended = client.get(
+        f"/api/v1/stations/{radio['id']}/schedule", headers=owner["headers"],
+        params={"from": covered_to.isoformat(),
+                "to": (covered_to + timedelta(hours=1)).isoformat()})
+    assert extended.status_code == 200
+    assert extended.json()["revision"] == first.json()["revision"] + 1
+    assert extended.json()["items"][0]["asset_id"] != ids[-1]

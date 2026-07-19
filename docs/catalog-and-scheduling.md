@@ -56,3 +56,37 @@ performs an emergency publish. Online players receive the change immediately;
 offline players continue their downloaded revision and report the revision they
 actually used.
 
+## Smart 24/7 catalog shuffle
+
+After publishing a catalog, enable the station's persistent shuffle mode:
+
+```powershell
+web-radio-player schedule-catalog-shuffle STATION_ID
+```
+
+The server immediately publishes seven days of continuous shared schedule. It
+keeps a persisted shuffle bag: each available catalog asset is scheduled once
+before any asset is selected again. A new bag is shuffled only after the old one
+is empty, and its first track cannot equal the preceding bag's last track unless
+the catalog contains only one asset. All listeners consume the same immutable
+schedule, so random selection happens once on the server rather than separately
+on each player.
+
+When a player requests time beyond the current window, the server automatically
+publishes the next window and continues from the saved bag. Choose a window from
+1 to 31 days with `--days`; seven days is the default:
+
+```powershell
+web-radio-player schedule-catalog-shuffle STATION_ID --days 14
+```
+
+Every available catalog entry must have a positive duration. Publish catalog
+changes normally; newly added tracks join after the current bag is exhausted,
+while unavailable tracks are removed from the remaining bag. `--seed` is useful
+for reproducible testing, and `--starts-at` accepts an offset-aware ISO timestamp
+when playback should begin at a specific instant.
+
+If configuration reports `catalog_duration_missing`, upgrade/reinstall the
+player, scan and publish the catalog again, then retry the command. The scanner
+uses Mutagen to read durations from compressed formats; an old catalog published
+before this support was added retains its missing duration snapshots.

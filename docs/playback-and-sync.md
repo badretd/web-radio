@@ -1,5 +1,31 @@
 # Playback and synchronization
 
+## Play a directory in smart random order
+
+Install either `mpv` or FFmpeg's `ffplay` and ensure the executable is on
+`PATH`. Then run:
+
+```powershell
+web-radio-player play-directory "D:\Music"
+```
+
+The directory is scanned recursively for supported audio files. The player
+shuffles them into a cycle and plays every file exactly once before reshuffling.
+At a cycle boundary it also avoids immediately replaying the last song (unless
+the directory contains only one song). It continues with fresh cycles until you
+press `Ctrl+C`.
+
+Use `--once` to stop after one complete pass, or select a backend explicitly:
+
+```powershell
+web-radio-player play-directory "D:\Music" --once --backend mpv
+web-radio-player play-directory "D:\Music" --backend ffplay
+```
+
+Supported extensions are AAC, AIFF, FLAC, M4A, MP3, Ogg, Opus, WAV, and WMA.
+This is local playback: it does not publish a catalog, require login, or
+synchronize this ad-hoc queue with other players.
+
 ## Timeline algorithm
 
 1. Estimate `server_time - local_wall_time` from several `/time` requests using
@@ -11,6 +37,51 @@
 5. Seek to `cue_in_ms + (now - starts_at)` and begin playback.
 6. Keep later item boundaries fixed to the schedule, regardless of load delays or
    missing files.
+
+The schedule API also returns `current_item` and `next_item` as convenient
+snapshots. The complete `items` window remains authoritative and lets a player
+continue across multiple track boundaries while disconnected.
+
+Before first playback on a device, map the station catalog to that device's
+local folder in the same command:
+
+```powershell
+web-radio-player --server http://localhost:8000 play STATION_ID --root "D:\Music"
+```
+
+The mapping is cached, so later runs can omit `--root`. This repository does not
+transfer audio bytes from the API; it distributes the synchronized timeline and
+matches its asset hashes to local copies.
+
+### Full-screen spectrum
+
+Use the opt-in terminal visualizer when `ffmpeg` is installed and the player is
+running in an interactive terminal:
+
+```powershell
+web-radio-player play STATION_ID --visualizer
+# Equivalent: --display visualizer
+```
+
+It displays real frequency energy decoded from the current audio file, current
+and next track metadata, progress, and timeline status. The default remains
+`--display compact`; use `--display none` for services and headless sessions.
+The alternate screen and cursor are restored on normal exit or `Ctrl+C`.
+
+Customization examples:
+
+```powershell
+# More detail and a faster refresh
+web-radio-player play STATION_ID --visualizer --visualizer-bands 32 --visualizer-fps 20
+
+# Compatible rendering for terminals without Unicode block glyphs
+web-radio-player play STATION_ID --visualizer --visualizer-style ascii
+```
+
+Supported band counts are 8, 16, 24, and 32; supported refresh rates are 5, 10,
+15, and 20 frames per second. Lower values reduce CPU usage. When connectivity
+is lost, the status changes to `offline (cached timeline)` while playback
+continues from the downloaded schedule window.
 
 The target for a healthy LAN/Internet connection is start alignment within 250
 ms. This is a product target, not a hard real-time guarantee. Measure actual start
@@ -57,4 +128,3 @@ the applied revision ID in every playback event.
   differences to the user.
 - On decode failure, emit an error event, play silence for the remaining interval,
   and continue at the next absolute boundary.
-

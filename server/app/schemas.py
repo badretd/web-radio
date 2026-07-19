@@ -192,6 +192,28 @@ class SchedulePublishRequest(BaseModel):
     emergency: bool = False
 
 
+class CatalogShuffleUpdate(BaseModel):
+    enabled: bool = True
+    horizon_days: int = Field(default=7, ge=1, le=31)
+    starts_at: datetime | None = None
+    seed: str | None = Field(default=None, min_length=1, max_length=64)
+
+    @field_validator("starts_at")
+    @classmethod
+    def require_start_offset(cls, value: datetime | None) -> datetime | None:
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("starts_at must include a UTC offset")
+        return value.astimezone(timezone.utc) if value is not None else None
+
+
+class CatalogShuffleView(BaseModel):
+    station_id: uuid.UUID
+    enabled: bool
+    horizon_days: int
+    next_starts_at: datetime
+    revision: int | None = None
+
+
 class ScheduleItemView(ScheduleDraftItem):
     position: int
     duration_ms: int
@@ -210,6 +232,8 @@ class ScheduleResponse(BaseModel):
     emergency: bool
     server_time: datetime
     items: list[ScheduleItemView]
+    current_item: ScheduleItemView | None = None
+    next_item: ScheduleItemView | None = None
 
 
 class OfflineEntitlementRequest(BaseModel):

@@ -8,7 +8,7 @@ from .config import Settings
 from .errors import ApiError
 from .models import (
     Asset, AssetStatus, AuditEvent, CatalogEntry, CatalogVersion, Device,
-    LoginSession, RefreshToken, ScheduleDraft, ScheduleItem, ScheduleRevision, User, utcnow,
+    CatalogShuffleConfig, LoginSession, RefreshToken, ScheduleDraft, ScheduleItem, ScheduleRevision, User, utcnow,
 )
 from .schemas import CatalogImportItem, ScheduleDraftItem
 from .security import TokenManager, keyed_token_hash, new_opaque_token
@@ -282,6 +282,66 @@ def publish_schedule(db: Session, station_id: uuid.UUID, publisher_user_id: uuid
                             asset_snapshot=asset_snapshot(asset), **item))
     audit(db, "schedule.published", "schedule_revision", actor_user_id=publisher_user_id,
           station_id=station_id, target_id=revision.id, details={"revision": revision.revision})
+    db.commit()
+    db.refresh(revision)
+    return revision
+
+
+def extend_catalog_shuffle(db: Session, config: CatalogShuffleConfig, through: datetime) -> ScheduleRevision:
+    """Publish the next contiguous smart-shuffle window and persist its bag state."""
+    import random
+
+    catalog = latest_catalog(db, config.station_id)
+    if catalog is None:
+        raise ApiError(422, "catalog_not_published", "A catalog must be published first")
+    assets = {str(entry.asset_id): entry.asset for entry in catalog.entries
+              if entry.asset.status == AssetStatus.available}
+    invalid = [asset_id for asset_id, asset in assets.items()
+               if asset.duration_ms is None or asset.duration_ms <= 0]
+    if invalid:
+        raise ApiError(422, "catalog_duration_missing",
+                       "Every available catalog asset needs a positive duration",
+                       {"asset_ids": invalid})
+    if not assets:
+        raise ApiError(422, "catalog_empty", "The catalog has no available assets")
+    remaining = [value for value in config.remaining_asset_ids if value in assets]
+    cursor = config.next_starts_at
+    if cursor.tzinfo is None:
+        cursor = cursor.replace(tzinfo=timezone.utc)
+    generated: list[tuple[Asset, datetime]] = []
+    while cursor < through:
+        if not remaining:
+            remaining = list(assets)
+            random.Random(f"{config.seed}:{config.cycle}").shuffle(remaining)
+            config.cycle += 1
+            if len(remaining) > 1 and remaining[-1] == config.last_asset_id:
+                remaining[0], remaining[-1] = remaining[-1], remaining[0]
+        asset_id = remaining.pop()
+        asset = assets[asset_id]
+        generated.append((asset, cursor))
+        cursor += timedelta(milliseconds=asset.duration_ms)
+        config.last_asset_id = asset_id
+    latest = db.scalar(select(ScheduleRevision).where(ScheduleRevision.station_id == config.station_id)
+                       .order_by(ScheduleRevision.revision.desc()).limit(1))
+    revision = ScheduleRevision(
+        station_id=config.station_id, revision=(latest.revision if latest else 0) + 1,
+        catalog_version=catalog.version, publisher_user_id=config.publisher_user_id,
+        emergency=False, covered_from=generated[0][1], covered_to=cursor,
+    )
+    db.add(revision)
+    db.flush()
+    for position, (asset, starts_at) in enumerate(generated):
+        db.add(ScheduleItem(
+            schedule_revision_id=revision.id, position=position, asset_id=asset.id,
+            starts_at=starts_at, duration_ms=asset.duration_ms, cue_in_ms=0,
+            cue_out_ms=asset.duration_ms, notes="catalog-shuffle",
+            asset_snapshot=asset_snapshot(asset),
+        ))
+    config.remaining_asset_ids = remaining
+    config.next_starts_at = cursor
+    audit(db, "schedule.catalog_shuffle_extended", "schedule_revision",
+          actor_user_id=config.publisher_user_id, station_id=config.station_id,
+          target_id=revision.id, details={"revision": revision.revision})
     db.commit()
     db.refresh(revision)
     return revision

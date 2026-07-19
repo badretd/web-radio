@@ -7,6 +7,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable
 
+from mutagen import File as MutagenFile
+from mutagen import MutagenError
+
 AUDIO_EXTENSIONS = {".aac", ".aif", ".aiff", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".wma"}
 
 
@@ -70,6 +73,18 @@ def _audio_properties(path: Path) -> tuple[int | None, str | None, int | None, i
                 return duration, "wav", rate or None, audio.getnchannels() or None
         except (wave.Error, EOFError):
             pass
+    try:
+        audio = MutagenFile(path)
+        info = getattr(audio, "info", None)
+        length = getattr(info, "length", None)
+        if info is not None and length is not None and length > 0:
+            sample_rate = getattr(info, "sample_rate", None)
+            channels = getattr(info, "channels", None)
+            return round(length * 1000), codec, sample_rate, channels
+    except (MutagenError, OSError, ValueError):
+        # Keep the asset discoverable; publishing a smart schedule will provide
+        # a precise missing-duration error until the file can be decoded.
+        pass
     return None, codec, None, None
 
 

@@ -13,6 +13,7 @@ dependencies = [
   "cryptography>=43,<46",
   "email-validator>=2.2,<3",
   "fastapi>=0.115,<1",
+  "mutagen>=1.47,<2",
   "PyJWT>=2.9,<3",
   "pydantic-settings>=2.6,<3",
   "sqlalchemy>=2.0,<3",

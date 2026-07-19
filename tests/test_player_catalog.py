@@ -6,8 +6,21 @@ import wave
 import pytest
 
 from player.cli.main import main
+from player.cli.main import parser
 from player.core.cache import PlayerCache
 from player.core.catalog import ScanRecord, scan_roots
+
+
+def test_player_help_describes_all_commands_and_global_options(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        parser().parse_args(["--help"])
+    assert exit_info.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "Manage and play synchronized Web Radio stations." in help_text
+    assert "play" in help_text and "play a synchronized station" in help_text
+    assert "play-directory" in help_text and "without repeats" in help_text
+    assert "register" in help_text and "register an account" in help_text
+    assert "--server SERVER" in help_text and "Web Radio server URL" in help_text
 
 
 def record(path, sha256):
@@ -49,6 +62,17 @@ def test_scanner_reads_wav_properties(tmp_path):
         audio.writeframes(b"\0" * 32_000)
     item = scan_roots([tmp_path], tmp_path / "scan.sqlite")[0]
     assert (item.duration_ms, item.codec, item.sample_rate, item.channels) == (1_000, "wav", 8_000, 2)
+
+
+def test_scanner_reads_compressed_audio_properties_with_mutagen(tmp_path, monkeypatch):
+    path = tmp_path / "track.mp3"
+    path.write_bytes(b"audio")
+    info = type("Info", (), {"length": 12.3456, "sample_rate": 48_000, "channels": 2})()
+    monkeypatch.setattr("player.core.catalog.MutagenFile",
+                        lambda candidate: type("Audio", (), {"info": info})())
+    item = scan_roots([tmp_path], tmp_path / "scan.sqlite")[0]
+    assert (item.duration_ms, item.codec, item.sample_rate, item.channels) == (
+        12_346, "mp3", 48_000, 2)
 
 
 def test_reconciliation_matches_different_roots_and_chooses_stable_duplicate(tmp_path):

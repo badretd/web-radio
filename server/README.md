@@ -50,6 +50,13 @@ web-radio-player login owner@example.com
 web-radio-player station-create "My Radio" --timezone UTC
 ```
 
+The `play` command auto-detects `mpv` or `ffplay` on `PATH` (preferring `mpv`).
+Use `--backend mpv` or `--backend ffplay` to select one explicitly.
+For local, non-repeating shuffled playback of a folder, see
+[`docs/playback-and-sync.md`](../docs/playback-and-sync.md#play-a-directory-in-smart-random-order).
+For the shared server-side 24/7 catalog mode, use `schedule-catalog-shuffle` as
+described in [`docs/catalog-and-scheduling.md`](../docs/catalog-and-scheduling.md#smart-247-catalog-shuffle).
+
 Access and refresh tokens are stored in `.web-radio-profile.json`; protect this
 file as a credential. Use `--profile` for a different location. Catalog folders
 can be published with `catalog-publish`, schedule drafts managed with the

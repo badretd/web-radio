@@ -9,3 +9,5 @@ backups/
 coverage.xml
 .pytest_cache/
 htmlcov/
+.web-radio-profile.json
+.web-radio-scan.sqlite3

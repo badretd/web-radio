@@ -5,6 +5,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 
+def parse_utc(value: str) -> datetime:
+    """Parse API UTC timestamps on every supported Python version."""
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
 @dataclass(frozen=True)
 class TimeSample:
     offset_ms: float
@@ -67,7 +72,7 @@ class Timeline:
     def _utc(value: str | datetime) -> datetime:
         if isinstance(value, datetime):
             return value
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+        return parse_utc(value)
 
     def target(self, now: datetime) -> PlaybackTarget:
         now = now.astimezone(timezone.utc)
@@ -79,6 +84,10 @@ class Timeline:
             if now < starts:
                 return PlaybackTarget("silence", until=starts)
         return PlaybackTarget("silence")
+
+    def next_item(self, now: datetime) -> dict | None:
+        now = now.astimezone(timezone.utc)
+        return next((item for item in self.items if self._utc(item["starts_at"]) > now), None)
 
 
 class RevisionSelector:

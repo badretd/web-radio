@@ -176,6 +176,19 @@ class ScheduleDraft(TimestampMixin, Base):
     items: Mapped[list] = mapped_column(JSON, default=list)
 
 
+class CatalogShuffleConfig(TimestampMixin, Base):
+    __tablename__ = "catalog_shuffle_configs"
+    station_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("stations.id", ondelete="RESTRICT"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(default=True)
+    horizon_days: Mapped[int] = mapped_column(Integer, default=7)
+    seed: Mapped[str] = mapped_column(String(64))
+    cycle: Mapped[int] = mapped_column(Integer, default=0)
+    remaining_asset_ids: Mapped[list] = mapped_column(JSON, default=list)
+    last_asset_id: Mapped[str | None] = mapped_column(String(36))
+    next_starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    publisher_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+
+
 class ScheduleRevision(Base):
     __tablename__ = "schedule_revisions"
     __table_args__ = (UniqueConstraint("station_id", "revision"),)

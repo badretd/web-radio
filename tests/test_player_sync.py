@@ -1,7 +1,13 @@
 from datetime import datetime, timedelta, timezone
 
-from player.core.audio import LocalAudioAdapter
-from player.core.sync import RevisionSelector, SynchronizedClock, Timeline
+import subprocess
+
+import pytest
+
+from player.core.audio import (FfplayBackend, LocalAudioAdapter, ShuffleCycle,
+                               create_audio_backend, directory_audio_files)
+from player.core.sync import RevisionSelector, SynchronizedClock, Timeline, parse_utc
+from player.core.display import spectrum_bands
 
 
 class FakeTime:
@@ -10,6 +16,26 @@ class FakeTime:
 
     def wall_time(self): return self.wall
     def monotonic(self): return self.mono
+
+
+def test_api_utc_timestamp_with_z_is_supported_on_python_310():
+    parsed = parse_utc("2026-07-19T03:11:06.158460Z")
+    assert parsed == datetime(2026, 7, 19, 3, 11, 6, 158460, tzinfo=timezone.utc)
+
+
+def test_spectrum_bands_uses_real_pcm_energy_and_timeline_exposes_next_item():
+    import math
+    import struct
+    pcm = b"".join(struct.pack("<h", round(20_000 * math.sin(2 * math.pi * 440 * n / 8000)))
+                   for n in range(800))
+    bands = spectrum_bands(pcm)
+    assert len(bands) == 16 and max(bands) == 1.0 and min(bands) >= 0
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    timeline = Timeline({"revision": 1, "items": [
+        {"asset_id": "one", "starts_at": start.isoformat(), "duration_ms": 1000},
+        {"asset_id": "two", "starts_at": (start + timedelta(seconds=1)).isoformat(), "duration_ms": 1000},
+    ]})
+    assert timeline.next_item(start + timedelta(milliseconds=500))["asset_id"] == "two"
 
 
 def test_two_skewed_players_align_and_wall_adjustment_does_not_move_timeline():
@@ -54,3 +80,57 @@ def test_reconnect_revision_waits_for_boundary_unless_emergency():
     assert selector.boundary() is True and selector.current.revision == 2
     assert selector.invalidate({"revision": 3, "emergency": True, "items": []}) is True
     assert selector.current.revision == 3
+
+
+def test_ffplay_backend_starts_at_position_and_stops_previous_process(monkeypatch):
+    commands = []
+
+    class Process:
+        def poll(self): return None
+        def terminate(self): commands.append("terminate")
+
+    monkeypatch.setattr("player.core.audio.shutil.which", lambda name: "ffplay.exe")
+    monkeypatch.setattr("player.core.audio.subprocess.Popen",
+                        lambda command, **kwargs: commands.append((command, kwargs)) or Process())
+    backend = FfplayBackend()
+    backend.play("track.mp3", 12_345)
+    backend.silence()
+    assert commands[0][0] == ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet",
+                              "-ss", "12.345", "track.mp3"]
+    assert commands[0][1]["stdin"] is subprocess.DEVNULL
+    assert commands[1] == "terminate"
+
+
+def test_audio_backend_auto_falls_back_to_ffplay(monkeypatch):
+    monkeypatch.setattr("player.core.audio.shutil.which",
+                        lambda name: "ffplay.exe" if name == "ffplay" else None)
+    assert isinstance(create_audio_backend(), FfplayBackend)
+
+
+def test_audio_backend_auto_reports_missing_players(monkeypatch):
+    monkeypatch.setattr("player.core.audio.shutil.which", lambda name: None)
+    with pytest.raises(RuntimeError, match="mpv or ffplay"):
+        create_audio_backend()
+
+
+def test_shuffle_cycle_plays_every_file_before_repeating_and_avoids_boundary_repeat(tmp_path):
+    files = [tmp_path / f"{name}.mp3" for name in "abcd"]
+    selector = ShuffleCycle(files, __import__("random").Random(7))
+    first = [selector.next() for _ in files]
+    second = [selector.next() for _ in files]
+    assert set(first) == set(files) and len(set(first)) == len(files)
+    assert set(second) == set(files) and len(set(second)) == len(files)
+    assert first[-1] != second[0]
+
+
+def test_directory_audio_files_is_recursive_filtered_and_stable(tmp_path):
+    nested = tmp_path / "Album"
+    nested.mkdir()
+    (nested / "B.MP3").write_bytes(b"audio")
+    (tmp_path / "a.flac").write_bytes(b"audio")
+    (tmp_path / "cover.jpg").write_bytes(b"image")
+    assert directory_audio_files(tmp_path) == [
+        (tmp_path / "a.flac").resolve(), (nested / "B.MP3").resolve()
+    ]
+    with pytest.raises(ValueError, match="No audio files"):
+        ShuffleCycle([])

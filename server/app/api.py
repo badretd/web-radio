@@ -1,4 +1,5 @@
 import uuid
+import secrets
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -17,6 +18,7 @@ from .models import (
     LoginSession,
     Membership,
     Role,
+    CatalogShuffleConfig,
     ScheduleDraft,
     ScheduleRevision,
     ScheduleItem,
@@ -53,6 +55,8 @@ from .schemas import (
     ScheduleResponse,
     ScheduleItemView,
     ScheduleValidation,
+    CatalogShuffleUpdate,
+    CatalogShuffleView,
     HistoryEvent,
     MetricsResponse,
     OfflineEntitlementRequest,
@@ -66,7 +70,7 @@ from .schemas import (
 )
 from .security import (OfflineTokenManager, hash_password, keyed_token_hash, new_opaque_token,
                        normalize_email, verify_password)
-from .services import (audit, latest_catalog, preview_catalog, publish_catalog, publish_schedule,
+from .services import (audit, extend_catalog_shuffle, latest_catalog, preview_catalog, publish_catalog, publish_schedule,
                        revoke_device, rotate_refresh_token, token_pair, validate_schedule)
 
 
@@ -417,19 +421,63 @@ def publish_schedule_draft(station_id: uuid.UUID, body: SchedulePublishRequest,
     return schedule_view(publish_schedule(db, station_id, principal.user.id, body.emergency), utcnow())
 
 
+@router.put("/stations/{station_id}/schedule/catalog-shuffle", response_model=CatalogShuffleView)
+def configure_catalog_shuffle(
+    station_id: uuid.UUID, body: CatalogShuffleUpdate,
+    principal: Principal = Depends(current_principal), db: Session = Depends(get_db),
+) -> CatalogShuffleView:
+    require_station_role(db, station_id, principal.user.id, Role.scheduler)
+    config = db.get(CatalogShuffleConfig, station_id)
+    start = body.starts_at or utcnow()
+    if config is None:
+        config = CatalogShuffleConfig(
+            station_id=station_id, enabled=body.enabled, horizon_days=body.horizon_days,
+            seed=body.seed or secrets.token_hex(16), cycle=0, remaining_asset_ids=[],
+            last_asset_id=None, next_starts_at=start, publisher_user_id=principal.user.id,
+        )
+        db.add(config)
+    else:
+        config.enabled = body.enabled
+        config.horizon_days = body.horizon_days
+        config.publisher_user_id = principal.user.id
+        if body.starts_at is not None or body.seed is not None:
+            config.next_starts_at = start
+            config.seed = body.seed or config.seed
+            config.cycle = 0
+            config.remaining_asset_ids = []
+            config.last_asset_id = None
+    if not body.enabled:
+        db.commit()
+        return CatalogShuffleView(station_id=station_id, enabled=False,
+                                  horizon_days=config.horizon_days,
+                                  next_starts_at=config.next_starts_at)
+    window_start = config.next_starts_at
+    if window_start.tzinfo is None:
+        window_start = window_start.replace(tzinfo=timezone.utc)
+    revision = extend_catalog_shuffle(
+        db, config, window_start + timedelta(days=body.horizon_days))
+    return CatalogShuffleView(station_id=station_id, enabled=True,
+                              horizon_days=config.horizon_days,
+                              next_starts_at=config.next_starts_at, revision=revision.revision)
+
+
 def schedule_view(revision: ScheduleRevision, now: datetime) -> ScheduleResponse:
     def as_utc(value: datetime) -> datetime:
         return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
+    items = [ScheduleItemView(
+        asset_id=item.asset_id, position=item.position, starts_at=as_utc(item.starts_at),
+        duration_ms=item.duration_ms, cue_in_ms=item.cue_in_ms, cue_out_ms=item.cue_out_ms,
+        notes=item.notes, asset=ManifestAsset(asset_id=item.asset_id, **item.asset_snapshot)
+    ) for item in revision.items]
+    current_item = next((item for item in items
+                         if item.starts_at <= now < item.starts_at + timedelta(milliseconds=item.duration_ms)), None)
+    next_item = next((item for item in items if item.starts_at > now), None)
     return ScheduleResponse(
         station_id=revision.station_id, revision_id=revision.id, revision=revision.revision,
         catalog_version=revision.catalog_version, covered_from=as_utc(revision.covered_from),
         covered_to=as_utc(revision.covered_to), published_at=as_utc(revision.published_at), emergency=revision.emergency,
-        server_time=now, items=[ScheduleItemView(
-            asset_id=item.asset_id, position=item.position, starts_at=as_utc(item.starts_at),
-            duration_ms=item.duration_ms, cue_in_ms=item.cue_in_ms, cue_out_ms=item.cue_out_ms,
-            notes=item.notes, asset=ManifestAsset(asset_id=item.asset_id, **item.asset_snapshot)
-        ) for item in revision.items])
+        server_time=now, items=items, current_item=current_item, next_item=next_item)
 
 
 @router.get("/stations/{station_id}/schedule", response_model=ScheduleResponse)
@@ -445,7 +493,18 @@ def get_schedule(station_id: uuid.UUID, response: Response,
         ScheduleRevision.station_id == station_id, ScheduleRevision.covered_to > from_time,
         ScheduleRevision.covered_from < to_time).order_by(ScheduleRevision.revision.desc()).limit(1))
     if revision is None:
-        raise ApiError(404, "schedule_not_published", "No schedule covers the requested range")
+        config = db.get(CatalogShuffleConfig, station_id)
+        if config is None or not config.enabled:
+            raise ApiError(404, "schedule_not_published", "No schedule covers the requested range")
+        start = config.next_starts_at
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        if start < from_time.astimezone(timezone.utc):
+            config.next_starts_at = from_time.astimezone(timezone.utc)
+            start = config.next_starts_at
+        revision = extend_catalog_shuffle(
+            db, config, max(to_time.astimezone(timezone.utc),
+                            start + timedelta(days=config.horizon_days)))
     etag = f'"schedule-{station_id}-{revision.revision}"'
     response.headers["ETag"] = etag
     return schedule_view(revision, utcnow())
