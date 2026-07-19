@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -29,6 +29,20 @@ class Settings(BaseSettings):
     secure_cookies: bool = True
     login_attempts: int = 8
     login_window_seconds: int = 300
+    audio_storage_path: Path = Path("./data/audio")
+    upload_max_file_bytes: int = 250 * 1024 * 1024
+    upload_max_total_bytes: int = 2 * 1024 * 1024 * 1024
+    registration_open: bool = True
+    registration_email_whitelist: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def production_safety(self):
+        if self.environment.casefold() == "production":
+            if self.refresh_hash_key == "development-only-change-me":
+                raise ValueError("WEB_RADIO_REFRESH_HASH_KEY must be changed in production")
+            if not self.secure_cookies:
+                raise ValueError("secure cookies are required in production")
+        return self
 
 
 @lru_cache

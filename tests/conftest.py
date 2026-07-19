@@ -22,6 +22,7 @@ def settings(tmp_path) -> Settings:
         allowed_origins=["https://radio.test"],
         secure_cookies=False,
         login_attempts=20,
+        audio_storage_path=tmp_path / "audio",
     )
 
 
@@ -55,6 +56,7 @@ def client(settings, db_factory, monkeypatch) -> Iterator[TestClient]:
     monkeypatch.setattr(dependencies, "token_manager", manager)
     monkeypatch.setattr(api, "login_limiter", FixedWindowLimiter(20, 300))
     monkeypatch.setattr(api, "accept_limiter", FixedWindowLimiter(20, 300))
+    monkeypatch.setattr(api, "register_limiter", FixedWindowLimiter(20, 300))
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()

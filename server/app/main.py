@@ -3,6 +3,9 @@ import time
 import uuid
 
 from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
 from fastapi.middleware.cors import CORSMiddleware
 
 from .api import router
@@ -33,6 +36,19 @@ async def request_context(request: Request, call_next):  # noqa: ANN001
     started = time.perf_counter()
     response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if settings.environment.casefold() == "production":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; media-src 'self'; script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"
+    )
+    if request.url.path.startswith(("/static/", "/api/v1/public/stations/")):
+        response.headers.setdefault("Cache-Control", "public, max-age=300")
+    else:
+        response.headers.setdefault("Cache-Control", "no-store")
     logger.info(
         "request_complete",
         extra={
@@ -58,4 +74,15 @@ def readiness() -> dict[str, str]:
 
 
 app.include_router(router)
+web_root = Path(__file__).resolve().parent.parent / "web"
+app.mount("/static", StaticFiles(directory=web_root), name="static")
 
+
+@app.get("/", include_in_schema=False)
+def public_player_page() -> FileResponse:
+    return FileResponse(web_root / "index.html")
+
+
+@app.get("/admin", include_in_schema=False)
+def admin_page() -> FileResponse:
+    return FileResponse(web_root / "admin.html")

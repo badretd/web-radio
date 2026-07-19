@@ -28,9 +28,11 @@ and ignored totals. Only the hash and status may be reported to the server.
 
 ## Draft schedules
 
-A schedule item contains an asset ID, absolute start, planned duration, optional
-cue-in/cue-out, and display notes. In version 1, items may not overlap. Gaps are
-allowed but must be shown explicitly as silence. The effective interval is:
+A draft is an ordered queue. The first item contains an absolute start; each
+following item normally omits its start and the server derives it from the exact
+end of the preceding item. An explicit later start creates intentional silence.
+Items also contain optional cue-in/cue-out and display notes. They may not
+overlap. The effective interval is:
 
 ```text
 [starts_at, starts_at + (cue_out_ms - cue_in_ms))

@@ -1,13 +1,8 @@
 # Web Radio documentation
 
-Web Radio is a synchronized, schedule-driven player for a trusted group whose
-members already possess the same audio library. The server stores catalog and
-schedule data, while desktop clients play matching files locally. A web client
-provides administration and, where browser file access permits, local playback.
-
-This repository currently contains the design documentation, not an implemented
-application. Statements using **MUST**, **SHOULD**, and **MAY** are requirements
-for the first implementation.
+Web Radio is a synchronized, schedule-driven public radio. Administrators upload
+station-owned audio, manage the catalog and schedule in a web console, and expose
+an anonymous browser player. The CLI local-file player remains available.
 
 ## Start here
 
@@ -27,10 +22,9 @@ for the first implementation.
 
 ## Product boundary
 
-The server does not upload or stream music files. It distributes metadata and a
-timeline. A client plays a file only after its content hash matches the catalog
-entry. Voice drops are treated like any other library asset unless the station
-explicitly enables distribution of administrator-owned drop files.
+Public stations upload and stream audio from server storage. Files are stored
+under opaque keys and exposed only through public-station asset routes. Private
+local playback can still match files by content hash without uploading them.
 
 Local playback is not, by itself, a guarantee that use is lawful. Operators and
 listeners are responsible for having permission to possess and play the audio;
@@ -48,4 +42,3 @@ the product must not be described as a way to evade copyright rules.
 | Schedule revision | Immutable published snapshot of a time range. |
 | Device | A registered player installation belonging to one user. |
 | Playback session | A device's bounded period of listening to one station. |
-

@@ -1,0 +1,70 @@
+from datetime import datetime, timedelta, timezone
+import io
+import wave
+
+
+def wav_bytes() -> bytes:
+    output = io.BytesIO()
+    with wave.open(output, "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(8_000)
+        audio.writeframes(b"\0\0" * 8_000)
+    return output.getvalue()
+
+
+def test_hosted_upload_public_player_audio_and_metrics(client, station):
+    owner, radio = station
+    station_id = radio["id"]
+    uploaded = client.post(
+        f"/api/v1/stations/{station_id}/catalog/uploads:publish",
+        headers=owner["headers"], data={"rights_declared": "true"},
+        files=[("files", ("song.wav", wav_bytes(), "audio/wav"))])
+    assert uploaded.status_code == 201
+    assert uploaded.json()["uploaded_files"] == 1
+    manifest = client.get(f"/api/v1/stations/{station_id}/catalog/manifest",
+                          headers=owner["headers"]).json()
+    asset_id = manifest["assets"][0]["asset_id"]
+    start = datetime.now(timezone.utc) - timedelta(milliseconds=100)
+    draft_url = f"/api/v1/stations/{station_id}/schedule/draft"
+    etag = client.get(draft_url, headers=owner["headers"]).headers["etag"]
+    assert client.put(draft_url, headers={**owner["headers"], "If-Match": etag}, json={"items": [{
+        "asset_id": asset_id, "starts_at": start.isoformat(), "duration_ms": 1000,
+    }]}).status_code == 200
+    assert client.post(draft_url + ":publish", headers=owner["headers"], json={}).status_code == 201
+    assert client.patch(f"/api/v1/stations/{station_id}/public", headers=owner["headers"],
+                        json={"public": True}).status_code == 200
+
+    stations = client.get("/api/v1/public/stations")
+    assert stations.json()[0]["id"] == station_id
+    now = client.get(f"/api/v1/public/stations/{station_id}/now")
+    assert now.status_code == 200
+    assert now.json()["current_item"]["asset_id"] == asset_id
+    audio = client.get(f"/api/v1/public/stations/{station_id}/assets/{asset_id}/audio",
+                       headers={"Range": "bytes=0-15"})
+    assert audio.status_code == 206 and audio.content[:4] == b"RIFF"
+    event = client.post(f"/api/v1/public/stations/{station_id}/events", json={
+        "session_id": "anonymous-session", "event_type": "heartbeat",
+        "asset_id": asset_id, "client_time": datetime.now(timezone.utc).isoformat(),
+        "position_ms": 100,
+    })
+    assert event.status_code == 202
+    metrics = client.get(f"/api/v1/stations/{station_id}/metrics", headers=owner["headers"]).json()
+    assert metrics["event_counts"]["web_heartbeat"] == 1
+    assert metrics["player_versions"]["web-public"] == 1
+
+
+def test_web_pages_are_available_and_private_audio_is_hidden(client, station):
+    assert client.get("/").status_code == 200
+    assert client.get("/admin").status_code == 200
+    assert "Web Radio" in client.get("/").text
+    assert client.get(f"/api/v1/public/stations/{station[1]['id']}/now").status_code == 404
+
+
+def test_upload_requires_rights_declaration(client, station):
+    response = client.post(
+        f"/api/v1/stations/{station[1]['id']}/catalog/uploads:publish",
+        headers=station[0]["headers"], data={"rights_declared": "false"},
+        files=[("files", ("song.wav", wav_bytes(), "audio/wav"))])
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "rights_declaration_required"

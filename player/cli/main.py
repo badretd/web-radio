@@ -5,12 +5,13 @@ import getpass
 import json
 import sys
 import time
+import uuid
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from player.core.cache import PlayerCache
-from player.core.catalog import scan_roots
+from player.core.catalog import AUDIO_EXTENSIONS, scan_roots
 from player.core.audio import (LocalAudioAdapter, ShuffleCycle, create_audio_backend,
                                directory_audio_files)
 from player.core.sync import SynchronizedClock, Timeline, parse_utc
@@ -36,6 +37,10 @@ def parser() -> argparse.ArgumentParser:
     login = commands.add_parser("login", help="log in and save a local profile"); login.add_argument("email"); login.add_argument("--password"); login.add_argument("--device", default="CLI player")
     commands.add_parser("me", help="show the current account")
     station = commands.add_parser("station-create", help="create a station"); station.add_argument("name"); station.add_argument("--timezone", default="UTC")
+    station.add_argument("--slug")
+    station = commands.add_parser("station-list", help="list accessible stations")
+    station = commands.add_parser("station-update", help="update a station"); station.add_argument("station_id"); station.add_argument("--name"); station.add_argument("--slug"); station.add_argument("--timezone")
+    station = commands.add_parser("station-delete", help="delete an empty station"); station.add_argument("station_id")
     scan = commands.add_parser("scan", help="scan folders and emit a server import payload")
     scan.add_argument("roots", nargs="+"); scan.add_argument("--scan-cache", default=".web-radio-scan.sqlite3")
     scan.add_argument("--full-rehash", action="store_true"); scan.add_argument("--include-all", action="store_true")
@@ -44,6 +49,10 @@ def parser() -> argparse.ArgumentParser:
     reconcile.add_argument("--scan-cache", default=".web-radio-scan.sqlite3"); reconcile.add_argument("--player-cache", default=".web-radio-player.sqlite3")
     reconcile.add_argument("--full-rehash", action="store_true")
     cat = commands.add_parser("catalog-publish", help="scan and publish a station catalog"); cat.add_argument("station_id"); cat.add_argument("roots", nargs="+"); cat.add_argument("--scan-cache", default=".web-radio-scan.sqlite3")
+    upload = commands.add_parser("upload-directory", help="upload an audio directory to server storage")
+    upload.add_argument("station_id"); upload.add_argument("directory")
+    upload.add_argument("--rights-confirmed", action="store_true", required=True,
+                        help="confirm you have rights to host and publicly play these files")
     manifest = commands.add_parser("manifest", help="download a station catalog manifest"); manifest.add_argument("station_id"); manifest.add_argument("--output")
     get_draft = commands.add_parser("draft-get", help="download a schedule draft"); get_draft.add_argument("station_id")
     put_draft = commands.add_parser("draft-put", help="replace a schedule draft"); put_draft.add_argument("station_id"); put_draft.add_argument("file"); put_draft.add_argument("--etag", required=True)
@@ -103,15 +112,37 @@ def main() -> None:
         return
     client = ApiClient(args.server, args.profile)
     try:
+        if hasattr(args, "station_id"):
+            try: uuid.UUID(args.station_id)
+            except ValueError:
+                resolved, _ = client.request("GET", f"/stations/by-slug/{args.station_id}")
+                args.station_id = resolved["id"]
         if args.command == "register":
             output(client.request("POST", "/auth/register", {"email": args.email, "password": args.password or getpass.getpass()})[0])
         elif args.command == "login":
             tokens, _ = client.request("POST", "/auth/login", {"email": args.email, "password": args.password or getpass.getpass(), "device_label": args.device, "platform": sys.platform})
             client.save_tokens(tokens); output({"logged_in": True})
         elif args.command == "me": output(client.request("GET", "/me")[0])
-        elif args.command == "station-create": output(client.request("POST", "/stations", {"name": args.name, "timezone": args.timezone})[0])
+        elif args.command == "station-create":
+            body = {"name": args.name, "timezone": args.timezone}
+            if args.slug: body["slug"] = args.slug
+            output(client.request("POST", "/stations", body)[0])
+        elif args.command == "station-list": output(client.request("GET", "/stations")[0])
+        elif args.command == "station-update":
+            body = {key: getattr(args, key) for key in ("name", "slug", "timezone") if getattr(args, key)}
+            output(client.request("PATCH", f"/stations/{args.station_id}", body)[0])
+        elif args.command == "station-delete": output({"deleted": client.request("DELETE", f"/stations/{args.station_id}")[0] is None})
         elif args.command == "catalog-publish":
             records = scan_roots(args.roots, args.scan_cache); output(client.request("POST", f"/stations/{args.station_id}/catalog/imports:publish", {"assets": [r.import_item() for r in records]})[0])
+        elif args.command == "upload-directory":
+            directory = Path(args.directory).expanduser()
+            if not directory.is_dir(): raise ValueError(f"Not a directory: {directory}")
+            files = sorted((path for path in directory.rglob("*")
+                            if path.is_file() and path.suffix.lower() in AUDIO_EXTENSIONS),
+                           key=lambda path: str(path).casefold())
+            if not files: raise ValueError("No supported audio files found")
+            output(client.upload_files(f"/stations/{args.station_id}/catalog/uploads:publish", files,
+                                       {"rights_declared": "true"})[0])
         elif args.command == "manifest":
             value, _ = client.request("GET", f"/stations/{args.station_id}/catalog/manifest")
             if args.output: Path(args.output).write_text(json.dumps(value, indent=2), encoding="utf-8")
@@ -132,7 +163,7 @@ def main() -> None:
             if args.output: Path(args.output).write_text(json.dumps(value, indent=2), encoding="utf-8")
             output(value)
         elif args.command == "offline-download": offline_download(client, args)
-        elif args.command == "session-start": output(client.request("POST", f"/stations/{args.station_id}/playback-sessions", {"app_version": args.app_version})[0])
+        elif args.command == "session-start": output(client.request("POST", f"/stations/{args.station_id}/playback-sessions", {"app_version": args.app_version, "client_type": "cli"})[0])
         elif args.command == "event": queue_event(args)
         elif args.command == "events-sync": sync_events(client, args.player_cache)
         elif args.command == "session-end": output(client.request("PATCH", f"/playback-sessions/{args.session_id}", {})[0])
@@ -175,6 +206,10 @@ def play_station(client, args) -> None:
     cache = PlayerCache(args.player_cache)
     backend = None
     display = None
+    telemetry_session = None
+    telemetry_sequence = 0
+    telemetry_last_sent = 0.0
+    telemetry_asset = None
     try:
         if args.offline:
             bundle = cache.offline_bundle(args.station_id)
@@ -207,9 +242,26 @@ def play_station(client, args) -> None:
         elif args.display == "compact":
             print(f"Playing station {args.station_id}, revision {timeline.revision}. Press Ctrl+C to stop.")
         adapter = LocalAudioAdapter(backend, mappings, lambda error: output(error))
+        if not args.offline:
+            telemetry_session, _ = client.request("POST", f"/stations/{args.station_id}/playback-sessions",
+                                                  {"app_version": "0.1.0", "client_type": "cli"})
         while True:
             current_time = now()
             target = timeline.target(current_time)
+            if telemetry_session is not None:
+                current_asset = str(target.item["asset_id"]) if target.item else None
+                event_type = "item_started" if current_asset != telemetry_asset and current_asset else "heartbeat"
+                due = event_type == "item_started" or time.monotonic() - telemetry_last_sent >= 30
+                if due:
+                    payload = {"events": [{"id": str(uuid.uuid4()), "event_type": event_type,
+                        "sequence": telemetry_sequence, "client_time": current_time.isoformat(),
+                        "position_ms": target.position_ms if target.item else None,
+                        "details": {"client": "cli"}}]}
+                    try:
+                        client.request("POST", f"/playback-sessions/{telemetry_session['id']}/events:batch", payload)
+                        telemetry_sequence += 1; telemetry_last_sent = time.monotonic(); telemetry_asset = current_asset
+                    except ClientError:
+                        pass
             if display is not None:
                 path = mappings.get(str(target.item["asset_id"])) if target.item else None
                 display.apply(target, path, timeline.next_item(current_time))
@@ -231,6 +283,9 @@ def play_station(client, args) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        if telemetry_session is not None:
+            try: client.request("PATCH", f"/playback-sessions/{telemetry_session['id']}", {})
+            except ClientError: pass
         if backend is not None:
             backend.silence()
         if display is not None:

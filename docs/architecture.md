@@ -9,8 +9,10 @@ schedules, device state, and telemetry. SQLAlchemy 2.x is the persistence layer.
 SQLite is suitable for one process and a small group; run schema changes through
 Alembic and enable WAL mode, foreign keys, and a busy timeout on every connection.
 
-The server is authoritative for UTC schedule timestamps and revision numbers. It
-is not in the audio path.
+The server is authoritative for UTC schedule timestamps and revision numbers.
+In hosted-station mode it stores audio under opaque server-generated keys and
+serves range requests to the anonymous browser player. Local-file playback
+remains available for private deployments.
 
 ### Local player
 
@@ -29,10 +31,10 @@ The local database stores paths; the server never receives them.
 ### Web player and admin UI
 
 The web app handles login, membership, catalog review, scheduling, and metrics.
-Browser playback is supported only when the user grants directory access and the
-browser can persist file handles. Because File System Access API support varies,
-the local player remains the portable playback option. Do not upload audio as a
-fallback without changing the product's privacy and legal model.
+The public browser player consumes hosted audio without an account. The admin UI
+handles login, directory upload, catalog review, public/private state, smart
+shuffle, and aggregate metrics. Upload requires an explicit rights declaration;
+operators remain responsible for licensing and storage security.
 
 ## Runtime flow
 
@@ -78,4 +80,3 @@ Persist timestamps as timezone-aware UTC values serialized in RFC 3339 form.
 Station timezone is an IANA name used only for editing and display. Resolve DST
 ambiguity when publishing; schedule items themselves contain absolute UTC start
 times and integer duration milliseconds.
-

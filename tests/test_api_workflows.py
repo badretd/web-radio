@@ -27,6 +27,27 @@ def test_registration_normalizes_email_and_rejects_duplicate(client):
     assert error_code(duplicate) == "account_exists"
 
 
+def test_recovery_key_rotates_password_key_and_sessions(client):
+    created = client.post("/api/v1/auth/register", json={
+        "email": "recover@example.com", "password": "first password is long enough"})
+    assert created.status_code == 201
+    key = created.json()["recovery_key"]
+    login = client.post("/api/v1/auth/login", json={"email": "recover@example.com",
+        "password": "first password is long enough", "device_label": "Browser", "platform": "web"})
+    assert login.status_code == 200
+    recovered = client.post("/api/v1/auth/recover", json={"email": "recover@example.com",
+        "recovery_key": key, "new_password": "replacement password is long"})
+    assert recovered.status_code == 200
+    replacement = recovered.json()["recovery_key"]
+    assert replacement != key
+    assert error_code(client.post("/api/v1/auth/refresh", json={
+        "refresh_token": login.json()["refresh_token"]})) == "invalid_refresh_token"
+    assert client.post("/api/v1/auth/recover", json={"email": "recover@example.com",
+        "recovery_key": key, "new_password": "another replacement password"}).status_code == 400
+    assert client.post("/api/v1/auth/login", json={"email": "recover@example.com",
+        "password": "replacement password is long", "device_label": "Browser", "platform": "web"}).status_code == 200
+
+
 def test_login_rejects_unknown_user_and_bad_password(client, account):
     user = account()
     for email, password in (("missing@example.com", "anything at all"), (user["email"], "wrong password")):

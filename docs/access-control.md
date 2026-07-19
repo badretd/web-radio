@@ -50,8 +50,14 @@ have exactly one owner. All privileged changes create immutable audit records.
 ## Invitations and recovery
 
 Invitations are single-use random tokens, stored hashed, scoped to a station and
-role, and expire after 48 hours. Password-reset tokens follow the same pattern and
-expire after 30 minutes. Acceptance and reset endpoints are rate-limited.
+role, and expire after 48 hours. Invitation acceptance and account recovery are
+rate-limited.
+
+Account registration returns a high-entropy recovery key exactly once. Users
+must store it in a password manager or another secure offline location. Recovery
+requires the normalized account email, the recovery key, and a new password; it
+revokes every active session and rotates the key. The service deliberately does
+not depend on email verification or email-based password reset.
 
 ## Offline authorization
 
@@ -70,4 +76,3 @@ offline-signing key independently from API keys.
 - Audit login, refresh reuse, invitations, role changes, catalog publication, and
   schedule publication.
 - Back up keys securely and document rotation before production use.
-

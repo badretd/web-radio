@@ -48,6 +48,7 @@ class User(TimestampMixin, Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(512))
+    recovery_key_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
     status: Mapped[UserStatus] = mapped_column(Enum(UserStatus), default=UserStatus.active)
 
 
@@ -88,9 +89,11 @@ class Station(TimestampMixin, Base):
     __tablename__ = "stations"
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(120))
+    slug: Mapped[str] = mapped_column(String(80), unique=True, index=True)
     timezone: Mapped[str] = mapped_column(String(100))
     owner_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
     retention_days: Mapped[int] = mapped_column(default=30)
+    public: Mapped[bool] = mapped_column(default=False, index=True)
 
 
 class Membership(TimestampMixin, Base):
@@ -142,6 +145,7 @@ class Asset(TimestampMixin, Base):
     channels: Mapped[int | None] = mapped_column(Integer)
     metadata_json: Mapped[dict] = mapped_column("metadata", JSON, default=dict)
     status: Mapped[AssetStatus] = mapped_column(Enum(AssetStatus), default=AssetStatus.available)
+    storage_key: Mapped[str | None] = mapped_column(String(500))
 
 
 class CatalogVersion(Base):
@@ -226,6 +230,7 @@ class PlaybackSession(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
     device_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("devices.id", ondelete="RESTRICT"), index=True)
     app_version: Mapped[str] = mapped_column(String(50))
+    client_type: Mapped[str] = mapped_column(String(20), default="cli", index=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
@@ -249,3 +254,15 @@ class PlaybackEvent(Base):
     schedule_item_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("schedule_items.id", ondelete="RESTRICT"))
     position_ms: Mapped[int | None] = mapped_column(Integer)
     details: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class PublicPlaybackEvent(Base):
+    __tablename__ = "public_playback_events"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    station_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("stations.id", ondelete="RESTRICT"), index=True)
+    session_id: Mapped[str] = mapped_column(String(100), index=True)
+    event_type: Mapped[str] = mapped_column(String(30), index=True)
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="RESTRICT"))
+    client_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    position_ms: Mapped[int | None] = mapped_column(Integer)

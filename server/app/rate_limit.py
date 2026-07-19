@@ -19,4 +19,9 @@ class FixedWindowLimiter:
             if len(entries) >= self.attempts:
                 return False
             entries.append(now)
+            if len(self._attempts) > 10_000:
+                stale = [name for name, values in self._attempts.items()
+                         if not values or values[-1] <= now - self.window_seconds]
+                for name in stale:
+                    self._attempts.pop(name, None)
             return True

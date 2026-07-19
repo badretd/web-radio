@@ -10,16 +10,33 @@ Copy-Item .env.example .env
 .venv\Scripts\uvicorn server.app.main:app
 ```
 
-Change `WEB_RADIO_REFRESH_HASH_KEY` before deployment. On first startup the
+Open `http://localhost:8000/` for the anonymous player and
+`http://localhost:8000/admin` for station management.
+
+Upload a directory from the CLI (the confirmation flag is deliberately
+required), then enable the shared schedule:
+
+```powershell
+web-radio-player --server http://localhost:8000 upload-directory STATION_ID "D:\Music" --rights-confirmed
+web-radio-player --server http://localhost:8000 schedule-catalog-shuffle STATION_ID
+```
+
+Use the admin UI to mark the station public. Hosted audio is stored below
+`WEB_RADIO_AUDIO_STORAGE_PATH` (default `./data/audio`). Back up this directory
+alongside the database; a database-only backup cannot restore hosted tracks.
+
+Set `WEB_RADIO_ENVIRONMENT=production` and change
+`WEB_RADIO_REFRESH_HASH_KEY` before deployment; production startup rejects the
+known development secret or insecure cookies. On first startup the
 server generates an Ed25519 signing key at `WEB_RADIO_JWT_KEY_PATH`; back up that
 file separately and restrict filesystem access to it. TLS is required outside
 localhost. Production browser deployments should keep secure cookies enabled and
 set an explicit `WEB_RADIO_ALLOWED_ORIGINS` JSON list.
 
-Register the first account with `POST /api/v1/auth/register`, log in, then create
-a station. Registration is intentionally basic for the private first phase and
-should be disabled or replaced with an operator-controlled enrollment policy
-before exposing the service publicly.
+Register the first account in Studio or with `POST /api/v1/auth/register`, save
+the recovery key shown once, log in, then create a station. Account recovery uses
+that key instead of email. Disable open registration or configure the exact
+normalized email whitelist before exposing a private installation publicly.
 
 Create a consistent online SQLite backup without stopping the server:
 

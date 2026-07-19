@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import secrets
+import tempfile
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -56,3 +58,35 @@ class ApiClient:
         finally:
             self.profile = old
         self.save_tokens(payload)
+
+    def upload_files(self, path: str, files: list[Path], fields: dict[str, str], retry=True):
+        boundary = "web-radio-" + secrets.token_hex(16)
+        with tempfile.TemporaryFile() as body:
+            for name, value in fields.items():
+                body.write(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n".encode())
+            for file_path in files:
+                body.write(f"--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{file_path.name}\"\r\nContent-Type: application/octet-stream\r\n\r\n".encode())
+                with file_path.open("rb") as source:
+                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                        body.write(chunk)
+                body.write(b"\r\n")
+            body.write(f"--{boundary}--\r\n".encode())
+            size = body.tell()
+            body.seek(0)
+            headers = {"Accept": "application/json", "Content-Type": f"multipart/form-data; boundary={boundary}",
+                       "Content-Length": str(size)}
+            if self.profile.get("access_token"):
+                headers["Authorization"] = "Bearer " + self.profile["access_token"]
+            try:
+                with urlopen(Request(self.base_url + path, data=body, headers=headers, method="POST"), timeout=3600) as response:
+                    return json.loads(response.read()), dict(response.headers)
+            except HTTPError as error:
+                if error.code == 401 and retry and self.profile.get("refresh_token"):
+                    self.refresh()
+                    return self.upload_files(path, files, fields, False)
+                raw = error.read()
+                try:
+                    detail = json.loads(raw)["error"]
+                    raise ClientError(f"{error.code} {detail['code']}: {detail['message']}") from None
+                except (ValueError, KeyError):
+                    raise ClientError(f"HTTP {error.code}: {raw.decode(errors='replace')}") from None

@@ -22,6 +22,8 @@ retry is expected. Draft updates require `If-Match`; responses return `ETag`.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | POST | `/auth/login` | Authenticate and start a device session. |
+| POST | `/auth/register` | Create an account and return its one-time recovery key. |
+| POST | `/auth/recover` | Replace a password, revoke sessions, and rotate the recovery key. |
 | POST | `/auth/refresh` | Rotate refresh token and issue access token. |
 | POST | `/auth/logout` | Revoke current session. |
 | GET | `/me` | Current user, memberships, and devices. |
@@ -65,6 +67,12 @@ the requested range, item snapshots, server time, and revision ETag. Limit range
 | PATCH | `/playback-sessions/{id}` | End a session. |
 | GET | `/stations/{station_id}/metrics` | Admin aggregates. |
 | GET | `/stations/{station_id}/metrics/me` | Listener's own history. |
+| POST | `/stations/{station_id}/catalog/uploads:publish` | Upload and publish hosted audio (admin, multipart). |
+| PATCH | `/stations/{station_id}/public` | Enable or disable anonymous listening. |
+| GET | `/public/stations` | List public stations anonymously. |
+| GET | `/public/stations/{id}/now` | Current and next public track. |
+| GET | `/public/stations/{id}/assets/{asset_id}/audio` | Hosted audio with range support. |
+| POST | `/public/stations/{id}/events` | Anonymous bounded web-player telemetry. |
 
 Batch size and request body size are capped. Unknown or duplicate event IDs are
 reported per item without failing valid entries.
@@ -76,4 +84,3 @@ subscribe to authorized station IDs. Messages contain only invalidations such as
 `catalog.published`, `schedule.published`, and `membership.revoked`; clients fetch
 the authoritative HTTP resource after receiving one. Polling remains required as
 a recovery mechanism.
-

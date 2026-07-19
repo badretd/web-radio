@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 from .models import AssetKind, AssetStatus, Role
 
@@ -9,6 +9,16 @@ from .models import AssetKind, AssetStatus, Role
 class RegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=12, max_length=256)
+
+
+class RecoverAccountRequest(BaseModel):
+    email: EmailStr
+    recovery_key: str = Field(min_length=32, max_length=200)
+    new_password: str = Field(min_length=12, max_length=256)
+
+
+class RecoverAccountResponse(BaseModel):
+    recovery_key: str
 
 
 class LoginRequest(BaseModel):
@@ -36,6 +46,10 @@ class UserView(BaseModel):
     status: str
 
 
+class RegisterResponse(UserView):
+    recovery_key: str
+
+
 class DeviceView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
@@ -61,16 +75,31 @@ class StationCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     timezone: str = Field(min_length=1, max_length=100)
     retention_days: int = Field(default=30, ge=1, le=365)
+    slug: str | None = Field(default=None, min_length=2, max_length=80, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
+
+class StationUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    slug: str | None = Field(default=None, min_length=2, max_length=80, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+    timezone: str | None = Field(default=None, min_length=1, max_length=100)
+    retention_days: int | None = Field(default=None, ge=1, le=365)
+    public: bool | None = None
 
 
 class StationView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
     name: str
+    slug: str
     timezone: str
     owner_user_id: uuid.UUID
     retention_days: int
+    public: bool = False
     role: Role | None = None
+
+
+class StationPublicUpdate(BaseModel):
+    public: bool
 
 
 class InvitationCreate(BaseModel):
@@ -137,6 +166,11 @@ class CatalogPublishResponse(BaseModel):
     asset_count: int
 
 
+class HostedUploadResponse(CatalogPublishResponse):
+    uploaded_files: int
+    uploaded_bytes: int
+
+
 class ManifestAsset(BaseModel):
     asset_id: uuid.UUID
     sha256: str
@@ -159,7 +193,7 @@ class CatalogManifest(BaseModel):
 
 class ScheduleDraftItem(BaseModel):
     asset_id: uuid.UUID
-    starts_at: datetime
+    starts_at: datetime | None = None
     duration_ms: int | None = Field(default=None, gt=0)
     cue_in_ms: int = Field(default=0, ge=0)
     cue_out_ms: int | None = Field(default=None, gt=0)
@@ -167,7 +201,9 @@ class ScheduleDraftItem(BaseModel):
 
     @field_validator("starts_at")
     @classmethod
-    def require_utc(cls, value: datetime) -> datetime:
+    def require_utc(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("starts_at must include a UTC offset")
         return value.astimezone(timezone.utc)
@@ -175,6 +211,12 @@ class ScheduleDraftItem(BaseModel):
 
 class ScheduleDraftUpdate(BaseModel):
     items: list[ScheduleDraftItem] = Field(max_length=10000)
+
+    @model_validator(mode="after")
+    def first_item_needs_start(self):
+        if self.items and self.items[0].starts_at is None:
+            raise ValueError("the first schedule item must include starts_at")
+        return self
 
 
 class ScheduleDraftView(BaseModel):
@@ -214,7 +256,23 @@ class CatalogShuffleView(BaseModel):
     revision: int | None = None
 
 
+class PublicStationView(BaseModel):
+    id: uuid.UUID
+    name: str
+    slug: str
+    timezone: str
+
+
+class PublicPlaybackEventCreate(BaseModel):
+    session_id: str = Field(min_length=8, max_length=100)
+    event_type: str = Field(pattern=r"^(session_started|session_ended|item_started|item_completed|heartbeat|error)$")
+    asset_id: uuid.UUID | None = None
+    client_time: datetime
+    position_ms: int | None = Field(default=None, ge=0)
+
+
 class ScheduleItemView(ScheduleDraftItem):
+    starts_at: datetime
     position: int
     duration_ms: int
     cue_out_ms: int
@@ -236,6 +294,14 @@ class ScheduleResponse(BaseModel):
     next_item: ScheduleItemView | None = None
 
 
+class PublicNowPlaying(BaseModel):
+    station: PublicStationView
+    server_time: datetime
+    revision: int
+    current_item: ScheduleItemView | None
+    next_item: ScheduleItemView | None
+
+
 class OfflineEntitlementRequest(BaseModel):
     revision_id: uuid.UUID
     allowed_from: datetime
@@ -255,6 +321,7 @@ class OfflineEntitlementResponse(BaseModel):
 
 class PlaybackSessionCreate(BaseModel):
     app_version: str = Field(min_length=1, max_length=50)
+    client_type: str = Field(default="cli", pattern=r"^(cli|web)$")
 
 
 class PlaybackSessionView(BaseModel):
@@ -299,6 +366,7 @@ class MetricsResponse(BaseModel):
     current_listeners: int
     event_counts: dict[str, int]
     player_versions: dict[str, int]
+    clients: dict[str, dict[str, int | float]] = Field(default_factory=dict)
 
 
 class HistoryEvent(BaseModel):

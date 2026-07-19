@@ -58,6 +58,23 @@ def test_schedule_rejects_overlap_and_cross_station_asset(client, station, accou
     assert result["errors"][0]["code"] == "asset_not_found"
 
 
+def test_schedule_derives_each_start_from_previous_track(client, station):
+    owner, radio = station
+    asset_id = _publish_asset(client, radio, owner)
+    url = f"/api/v1/stations/{radio['id']}/schedule/draft"
+    etag = client.get(url, headers=owner["headers"]).headers["etag"]
+    starts = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(minutes=10)
+    body = {"items": [{"asset_id": asset_id, "starts_at": starts.isoformat()},
+                      {"asset_id": asset_id}, {"asset_id": asset_id}]}
+    assert client.put(url, headers={**owner["headers"], "If-Match": etag}, json=body).status_code == 200
+    published = client.post(url + ":publish", headers=owner["headers"], json={})
+    assert published.status_code == 201
+    items = published.json()["items"]
+    parse = lambda value: datetime.fromisoformat(value.replace("Z", "+00:00"))
+    assert parse(items[1]["starts_at"]) == starts + timedelta(seconds=10)
+    assert parse(items[2]["starts_at"]) == starts + timedelta(seconds=20)
+
+
 def test_catalog_shuffle_publishes_no_repeat_cycles_and_auto_extends(client, station):
     owner, radio = station
     assets = []

@@ -168,7 +168,8 @@ def preview_catalog(db: Session, station_id: uuid.UUID, items: list[CatalogImpor
 
 
 def publish_catalog(
-    db: Session, station_id: uuid.UUID, publisher_user_id: uuid.UUID, items: list[CatalogImportItem]
+    db: Session, station_id: uuid.UUID, publisher_user_id: uuid.UUID,
+    items: list[CatalogImportItem], *, commit: bool = True,
 ) -> CatalogVersion:
     # Authentication queries start a deferred SQLite transaction. Restart it as
     # IMMEDIATE so concurrent publishers cannot choose the same station version.
@@ -214,8 +215,11 @@ def publish_catalog(
         db.add(CatalogEntry(catalog_version_id=catalog.id, asset_id=asset.id, position=position, snapshot=asset_snapshot(asset)))
     audit(db, "catalog.published", "catalog_version", actor_user_id=publisher_user_id,
           station_id=station_id, target_id=catalog.id, details={"version": version, "asset_count": len(manifest_assets)})
-    db.commit()
-    db.refresh(catalog)
+    if commit:
+        db.commit()
+        db.refresh(catalog)
+    else:
+        db.flush()
     return catalog
 
 
@@ -226,7 +230,8 @@ def validate_schedule(db: Session, station_id: uuid.UUID, items: list[ScheduleDr
     ).all()} if asset_ids else {}
     errors: list[dict] = []
     normalized: list[dict] = []
-    for position, item in enumerate(sorted(items, key=lambda value: value.starts_at)):
+    cursor = None
+    for position, item in enumerate(items):
         asset = assets.get(item.asset_id)
         if asset is None:
             errors.append({"position": position, "code": "asset_not_found"})
@@ -240,15 +245,17 @@ def validate_schedule(db: Session, station_id: uuid.UUID, items: list[ScheduleDr
         effective = cue_out - item.cue_in_ms
         if item.duration_ms is not None and item.duration_ms != effective:
             errors.append({"position": position, "code": "duration_mismatch"})
+        starts_at = item.starts_at or cursor
+        if starts_at is None:
+            errors.append({"position": position, "code": "start_required"})
+            continue
+        if cursor is not None and starts_at < cursor:
+            errors.append({"position": position, "code": "items_overlap"})
         normalized.append({
-            **item.model_dump(mode="python"), "duration_ms": effective,
+            **item.model_dump(mode="python"), "starts_at": starts_at, "duration_ms": effective,
             "cue_out_ms": cue_out, "asset": asset,
         })
-    for position in range(1, len(normalized)):
-        previous = normalized[position - 1]
-        previous_end = previous["starts_at"] + timedelta(milliseconds=previous["duration_ms"])
-        if normalized[position]["starts_at"] < previous_end:
-            errors.append({"position": position, "code": "items_overlap"})
+        cursor = starts_at + timedelta(milliseconds=effective)
     return errors, normalized
 
 

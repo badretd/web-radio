@@ -1,10 +1,15 @@
 import uuid
 import secrets
+import hashlib
+import mimetypes
+import re
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Cookie, Depends, Header, Query, Request, Response
-from sqlalchemy import delete, distinct, func, select
+from fastapi import APIRouter, Cookie, Depends, File, Form, Header, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse
+from sqlalchemy import delete, distinct, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -14,6 +19,7 @@ from .dependencies import Principal, current_principal, require_station_role, to
 from .errors import ApiError
 from .models import (
     Device,
+    AuditEvent,
     Invitation,
     LoginSession,
     Membership,
@@ -24,6 +30,9 @@ from .models import (
     ScheduleItem,
     PlaybackEvent,
     PlaybackSession,
+    PublicPlaybackEvent,
+    Asset,
+    AssetStatus,
     Station,
     User,
     utcnow,
@@ -39,14 +48,20 @@ from .schemas import (
     MembershipView,
     RefreshRequest,
     RegisterRequest,
+    RegisterResponse,
+    RecoverAccountRequest,
+    RecoverAccountResponse,
     StationCreate,
+    StationUpdate,
     StationView,
     TokenResponse,
     UserView,
     CatalogImportPreview,
+    CatalogImportItem,
     CatalogImportRequest,
     CatalogManifest,
     CatalogPublishResponse,
+    HostedUploadResponse,
     ManifestAsset,
     ScheduleDraftUpdate,
     ScheduleDraftItem,
@@ -59,6 +74,10 @@ from .schemas import (
     CatalogShuffleView,
     HistoryEvent,
     MetricsResponse,
+    PublicNowPlaying,
+    PublicPlaybackEventCreate,
+    PublicStationView,
+    StationPublicUpdate,
     OfflineEntitlementRequest,
     OfflineEntitlementResponse,
     PlaybackEventBatch,
@@ -72,12 +91,15 @@ from .security import (OfflineTokenManager, hash_password, keyed_token_hash, new
                        normalize_email, verify_password)
 from .services import (audit, extend_catalog_shuffle, latest_catalog, preview_catalog, publish_catalog, publish_schedule,
                        revoke_device, rotate_refresh_token, token_pair, validate_schedule)
+from player.core.catalog import AUDIO_EXTENSIONS, _audio_properties
 
 
 router = APIRouter(prefix="/api/v1")
 settings = get_settings()
 login_limiter = FixedWindowLimiter(settings.login_attempts, settings.login_window_seconds)
 accept_limiter = FixedWindowLimiter(settings.login_attempts, settings.login_window_seconds)
+register_limiter = FixedWindowLimiter(settings.login_attempts, settings.login_window_seconds)
+public_event_limiter = FixedWindowLimiter(120, 60)
 
 
 @router.get("/time")
@@ -105,9 +127,20 @@ def set_refresh_cookie(response: Response, refresh: str, settings: Settings) -> 
     )
 
 
-@router.post("/auth/register", response_model=UserView, status_code=201)
-def register(body: RegisterRequest, db: Session = Depends(get_db)) -> User:
-    user = User(email=normalize_email(body.email), password_hash=hash_password(body.password))
+@router.post("/auth/register", response_model=RegisterResponse, status_code=201)
+def register(body: RegisterRequest, request: Request, db: Session = Depends(get_db),
+             app_settings: Settings = Depends(get_settings)) -> RegisterResponse:
+    email = normalize_email(body.email)
+    client_ip = request.client.host if request.client else "unknown"
+    if not register_limiter.allow(f"{client_ip}:{email}"):
+        raise ApiError(429, "registration_throttled", "Registration is temporarily unavailable")
+    if not app_settings.registration_open:
+        whitelist = {normalize_email(value) for value in app_settings.registration_email_whitelist}
+        if email not in whitelist:
+            raise ApiError(403, "registration_closed", "Registration is currently invitation-only")
+    recovery_key = "wr_" + new_opaque_token() + new_opaque_token()[:12]
+    user = User(email=email, password_hash=hash_password(body.password),
+                recovery_key_hash=keyed_token_hash(recovery_key, app_settings.refresh_hash_key))
     db.add(user)
     try:
         db.commit()
@@ -115,7 +148,30 @@ def register(body: RegisterRequest, db: Session = Depends(get_db)) -> User:
         db.rollback()
         raise ApiError(409, "account_exists", "An account with this email already exists") from None
     db.refresh(user)
-    return user
+    return RegisterResponse(id=user.id, email=user.email, status=user.status.value,
+                            recovery_key=recovery_key)
+
+
+@router.post("/auth/recover", response_model=RecoverAccountResponse)
+def recover_account(body: RecoverAccountRequest, request: Request,
+                    db: Session = Depends(get_db),
+                    app_settings: Settings = Depends(get_settings)) -> RecoverAccountResponse:
+    email = normalize_email(body.email)
+    client_ip = request.client.host if request.client else "unknown"
+    if not login_limiter.allow(f"recover-ip:{client_ip}") or not login_limiter.allow(f"recover:{email}"):
+        raise ApiError(429, "recovery_throttled", "Account recovery is temporarily unavailable")
+    digest = keyed_token_hash(body.recovery_key, app_settings.refresh_hash_key)
+    user = db.scalar(select(User).where(User.email == email, User.recovery_key_hash == digest))
+    if user is None:
+        raise ApiError(400, "invalid_recovery_key", "The recovery key is invalid")
+    replacement = "wr_" + new_opaque_token() + new_opaque_token()[:12]
+    user.password_hash = hash_password(body.new_password)
+    user.recovery_key_hash = keyed_token_hash(replacement, app_settings.refresh_hash_key)
+    db.execute(update(LoginSession).where(
+        LoginSession.user_id == user.id, LoginSession.revoked_at.is_(None)).values(revoked_at=utcnow()))
+    audit(db, "auth.recovered", "user", actor_user_id=user.id, target_id=user.id)
+    db.commit()
+    return RecoverAccountResponse(recovery_key=replacement)
 
 
 @router.post("/auth/login", response_model=TokenResponse)
@@ -239,9 +295,13 @@ def create_station(
         ZoneInfo(body.timezone)
     except ZoneInfoNotFoundError:
         raise ApiError(422, "invalid_timezone", "Timezone must be a valid IANA name") from None
-    station = Station(
-        name=body.name.strip(), timezone=body.timezone, owner_user_id=principal.user.id, retention_days=body.retention_days
-    )
+    base_slug = body.slug or re.sub(r"[^a-z0-9]+", "-", body.name.lower()).strip("-") or "station"
+    slug = base_slug
+    suffix = 2
+    while db.scalar(select(Station.id).where(Station.slug == slug)):
+        slug, suffix = f"{base_slug}-{suffix}", suffix + 1
+    station = Station(name=body.name.strip(), slug=slug, timezone=body.timezone,
+                      owner_user_id=principal.user.id, retention_days=body.retention_days)
     db.add(station)
     db.flush()
     db.add(Membership(station_id=station.id, user_id=principal.user.id, role=Role.owner))
@@ -249,6 +309,25 @@ def create_station(
     db.commit()
     db.refresh(station)
     return StationView.model_validate(station).model_copy(update={"role": Role.owner})
+
+
+@router.get("/stations", response_model=list[StationView])
+def list_stations(principal: Principal = Depends(current_principal),
+                  db: Session = Depends(get_db)) -> list[StationView]:
+    rows = db.execute(select(Station, Membership).join(
+        Membership, Membership.station_id == Station.id).where(
+        Membership.user_id == principal.user.id).order_by(Station.name)).all()
+    return [StationView.model_validate(s).model_copy(update={"role": m.role}) for s, m in rows]
+
+
+@router.get("/stations/by-slug/{slug}", response_model=StationView)
+def get_station_by_slug(slug: str, principal: Principal = Depends(current_principal),
+                        db: Session = Depends(get_db)) -> StationView:
+    station = db.scalar(select(Station).where(Station.slug == slug))
+    if station is None:
+        raise ApiError(404, "station_not_found", "Station not found")
+    membership = require_station_role(db, station.id, principal.user.id, Role.listener)
+    return StationView.model_validate(station).model_copy(update={"role": membership.role})
 
 
 @router.get("/stations/{station_id}", response_model=StationView)
@@ -259,6 +338,52 @@ def get_station(
 ) -> StationView:
     membership = require_station_role(db, station_id, principal.user.id, Role.listener)
     station = db.get(Station, station_id)
+    return StationView.model_validate(station).model_copy(update={"role": membership.role})
+
+
+@router.patch("/stations/{station_id}", response_model=StationView)
+def update_station(station_id: uuid.UUID, body: StationUpdate,
+                   principal: Principal = Depends(current_principal), db: Session = Depends(get_db)) -> StationView:
+    membership = require_station_role(db, station_id, principal.user.id, Role.admin)
+    station = db.get(Station, station_id)
+    changes = body.model_dump(exclude_unset=True)
+    if "timezone" in changes:
+        try: ZoneInfo(changes["timezone"])
+        except ZoneInfoNotFoundError:
+            raise ApiError(422, "invalid_timezone", "Timezone must be a valid IANA name") from None
+    for key, value in changes.items(): setattr(station, key, value.strip() if isinstance(value, str) else value)
+    audit(db, "station.updated", "station", actor_user_id=principal.user.id,
+          station_id=station_id, target_id=station_id, details={"fields": list(changes)})
+    try: db.commit()
+    except IntegrityError:
+        db.rollback(); raise ApiError(409, "slug_exists", "That station slug is already in use") from None
+    return StationView.model_validate(station).model_copy(update={"role": membership.role})
+
+
+@router.delete("/stations/{station_id}", status_code=204)
+def delete_station(station_id: uuid.UUID, principal: Principal = Depends(current_principal),
+                   db: Session = Depends(get_db)) -> None:
+    require_station_role(db, station_id, principal.user.id, Role.owner)
+    station = db.get(Station, station_id)
+    dependent = any(db.scalar(select(func.count()).select_from(model).where(model.station_id == station_id))
+                    for model in (Asset, ScheduleRevision, PlaybackSession, PublicPlaybackEvent))
+    if dependent: raise ApiError(409, "station_not_empty", "Remove station content and playback data before deleting it")
+    for model in (Invitation, ScheduleDraft, CatalogShuffleConfig, Membership):
+        db.execute(delete(model).where(model.station_id == station_id))
+    db.execute(delete(AuditEvent).where(AuditEvent.station_id == station_id))
+    db.delete(station); db.commit()
+
+
+@router.patch("/stations/{station_id}/public", response_model=StationView)
+def set_station_public(station_id: uuid.UUID, body: StationPublicUpdate,
+                       principal: Principal = Depends(current_principal),
+                       db: Session = Depends(get_db)) -> StationView:
+    membership = require_station_role(db, station_id, principal.user.id, Role.admin)
+    station = db.get(Station, station_id)
+    station.public = body.public
+    audit(db, "station.public_changed", "station", actor_user_id=principal.user.id,
+          station_id=station_id, target_id=station_id, details={"public": body.public})
+    db.commit()
     return StationView.model_validate(station).model_copy(update={"role": membership.role})
 
 
@@ -337,6 +462,72 @@ def catalog_import_publish(
     require_station_role(db, station_id, principal.user.id, Role.admin)
     catalog = publish_catalog(db, station_id, principal.user.id, body.assets)
     return CatalogPublishResponse(version=catalog.version, published_at=catalog.published_at, asset_count=len(catalog.entries))
+
+
+@router.post("/stations/{station_id}/catalog/uploads:publish", response_model=HostedUploadResponse, status_code=201)
+async def hosted_catalog_upload(
+    station_id: uuid.UUID, rights_declared: bool = Form(), files: list[UploadFile] = File(),
+    principal: Principal = Depends(current_principal), db: Session = Depends(get_db),
+    app_settings: Settings = Depends(get_settings),
+) -> HostedUploadResponse:
+    require_station_role(db, station_id, principal.user.id, Role.admin)
+    if not rights_declared:
+        raise ApiError(422, "rights_declaration_required",
+                       "Confirm that you have rights to host and publicly play these files")
+    if not files:
+        raise ApiError(422, "empty_upload", "At least one audio file is required")
+    station_root = app_settings.audio_storage_path.resolve() / str(station_id)
+    station_root.mkdir(parents=True, exist_ok=True)
+    created: list[Path] = []
+    obsolete: list[Path] = []
+    records: list[tuple[CatalogImportItem, str]] = []
+    total = 0
+    try:
+        for upload in files:
+            suffix = Path(upload.filename or "").suffix.lower()
+            if suffix not in AUDIO_EXTENSIONS:
+                raise ApiError(422, "unsupported_audio", f"Unsupported audio file: {upload.filename}")
+            storage_key = f"{station_id}/{uuid.uuid4().hex}{suffix}"
+            destination = app_settings.audio_storage_path.resolve() / storage_key
+            digest, size = hashlib.sha256(), 0
+            with destination.open("wb") as target:
+                while chunk := await upload.read(1024 * 1024):
+                    size += len(chunk); total += len(chunk)
+                    if size > app_settings.upload_max_file_bytes or total > app_settings.upload_max_total_bytes:
+                        raise ApiError(413, "upload_too_large", "The configured upload size limit was exceeded")
+                    digest.update(chunk); target.write(chunk)
+            created.append(destination)
+            duration, codec, sample_rate, channels = _audio_properties(destination)
+            records.append((CatalogImportItem(
+                sha256=digest.hexdigest(), byte_size=size, duration_ms=duration, codec=codec,
+                sample_rate=sample_rate, channels=channels,
+                metadata={"title": Path(upload.filename or "Track").stem}), storage_key))
+        catalog = publish_catalog(db, station_id, principal.user.id,
+                                  [item for item, _ in records], commit=False)
+        keys = {item.sha256: key for item, key in records}
+        for asset in db.scalars(select(Asset).where(
+                Asset.station_id == station_id, Asset.sha256.in_(keys))).all():
+            if asset.storage_key and asset.storage_key != keys[asset.sha256]:
+                obsolete.append(app_settings.audio_storage_path.resolve() / asset.storage_key)
+            asset.storage_key = keys[asset.sha256]
+        audit(db, "catalog.audio_uploaded", "catalog_version", actor_user_id=principal.user.id,
+              station_id=station_id, target_id=catalog.id,
+              details={"files": len(records), "bytes": total, "rights_declared": True})
+        db.commit()
+        referenced = set(keys.values())
+        for path in created:
+            relative = path.relative_to(app_settings.audio_storage_path.resolve()).as_posix()
+            if relative not in referenced:
+                path.unlink(missing_ok=True)
+        for path in obsolete:
+            path.unlink(missing_ok=True)
+        return HostedUploadResponse(version=catalog.version, published_at=catalog.published_at,
+                                    asset_count=len(catalog.entries), uploaded_files=len(records),
+                                    uploaded_bytes=total)
+    except Exception:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise
 
 
 @router.get("/stations/{station_id}/catalog/manifest", response_model=CatalogManifest)
@@ -482,6 +673,7 @@ def schedule_view(revision: ScheduleRevision, now: datetime) -> ScheduleResponse
 
 @router.get("/stations/{station_id}/schedule", response_model=ScheduleResponse)
 def get_schedule(station_id: uuid.UUID, response: Response,
+                 request: Request,
                  from_time: datetime = Query(alias="from"), to_time: datetime = Query(alias="to"),
                  principal: Principal = Depends(current_principal), db: Session = Depends(get_db)) -> ScheduleResponse:
     require_station_role(db, station_id, principal.user.id, Role.listener)
@@ -506,8 +698,84 @@ def get_schedule(station_id: uuid.UUID, response: Response,
             db, config, max(to_time.astimezone(timezone.utc),
                             start + timedelta(days=config.horizon_days)))
     etag = f'"schedule-{station_id}-{revision.revision}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
     response.headers["ETag"] = etag
     return schedule_view(revision, utcnow())
+
+
+def public_station(db: Session, station_id: uuid.UUID) -> Station:
+    station = db.scalar(select(Station).where(Station.id == station_id, Station.public.is_(True)))
+    if station is None:
+        raise ApiError(404, "public_station_not_found", "Public station not found")
+    return station
+
+
+@router.get("/public/stations", response_model=list[PublicStationView])
+def public_stations(db: Session = Depends(get_db)) -> list[PublicStationView]:
+    return [PublicStationView(id=station.id, name=station.name, slug=station.slug, timezone=station.timezone)
+            for station in db.scalars(select(Station).where(Station.public.is_(True))
+                                      .order_by(Station.name)).all()]
+
+
+@router.get("/public/stations/{station_id}/now", response_model=PublicNowPlaying)
+def public_now_playing(station_id: uuid.UUID, db: Session = Depends(get_db)) -> PublicNowPlaying:
+    station = public_station(db, station_id)
+    now = utcnow()
+    revision = db.scalar(select(ScheduleRevision).where(
+        ScheduleRevision.station_id == station_id, ScheduleRevision.covered_from <= now,
+        ScheduleRevision.covered_to > now).order_by(ScheduleRevision.revision.desc()).limit(1))
+    if revision is None:
+        config = db.get(CatalogShuffleConfig, station_id)
+        if config is None or not config.enabled:
+            raise ApiError(404, "schedule_not_published", "No public schedule covers the current time")
+        if config.next_starts_at.replace(tzinfo=timezone.utc) < now:
+            config.next_starts_at = now
+        revision = extend_catalog_shuffle(db, config, now + timedelta(days=config.horizon_days))
+    view = schedule_view(revision, now)
+    return PublicNowPlaying(
+        station=PublicStationView(id=station.id, name=station.name, slug=station.slug, timezone=station.timezone),
+        server_time=now, revision=revision.revision,
+        current_item=view.current_item, next_item=view.next_item)
+
+
+@router.get("/public/stations/{station_id}/assets/{asset_id}/audio")
+def public_audio(station_id: uuid.UUID, asset_id: uuid.UUID,
+                 db: Session = Depends(get_db),
+                 app_settings: Settings = Depends(get_settings)) -> FileResponse:
+    public_station(db, station_id)
+    asset = db.scalar(select(Asset).where(
+        Asset.id == asset_id, Asset.station_id == station_id,
+        Asset.status == AssetStatus.available, Asset.storage_key.is_not(None)))
+    if asset is None:
+        raise ApiError(404, "audio_not_found", "Hosted audio is not available")
+    catalog = latest_catalog(db, station_id)
+    if catalog is None or asset.id not in {entry.asset_id for entry in catalog.entries}:
+        raise ApiError(404, "audio_not_found", "Hosted audio is not available")
+    root = app_settings.audio_storage_path.resolve()
+    path = (root / asset.storage_key).resolve()
+    if root not in path.parents or not path.is_file():
+        raise ApiError(404, "audio_not_found", "Hosted audio is not available")
+    return FileResponse(path, media_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+                        filename=f"{asset.id}{path.suffix}", content_disposition_type="inline")
+
+
+@router.post("/public/stations/{station_id}/events", status_code=202)
+def public_player_event(station_id: uuid.UUID, body: PublicPlaybackEventCreate,
+                        request: Request, db: Session = Depends(get_db)) -> dict[str, bool]:
+    public_station(db, station_id)
+    client_ip = request.client.host if request.client else "unknown"
+    if not public_event_limiter.allow(f"{station_id}:{client_ip}"):
+        raise ApiError(429, "telemetry_throttled", "Too many public player events")
+    if body.asset_id is not None and db.scalar(select(Asset.id).where(
+            Asset.id == body.asset_id, Asset.station_id == station_id)) is None:
+        raise ApiError(422, "asset_not_found", "Asset does not belong to this station")
+    db.add(PublicPlaybackEvent(
+        station_id=station_id, session_id=body.session_id, event_type=body.event_type,
+        asset_id=body.asset_id, client_time=body.client_time,
+        position_ms=body.position_ms))
+    db.commit()
+    return {"accepted": True}
 
 
 @router.post("/stations/{station_id}/offline-entitlements", response_model=OfflineEntitlementResponse)
@@ -540,7 +808,8 @@ def start_playback_session(station_id: uuid.UUID, body: PlaybackSessionCreate,
                            principal: Principal = Depends(current_principal), db: Session = Depends(get_db)) -> PlaybackSessionView:
     require_station_role(db, station_id, principal.user.id, Role.listener)
     session = PlaybackSession(station_id=station_id, user_id=principal.user.id,
-                              device_id=principal.device_id, app_version=body.app_version)
+                              device_id=principal.device_id, app_version=body.app_version,
+                              client_type=body.client_type)
     db.add(session)
     db.commit()
     db.refresh(session)
@@ -632,9 +901,51 @@ def metric_view(db: Session, station_id: uuid.UUID, user_id: uuid.UUID | None = 
         *session_filters, PlaybackSession.ended_at.is_(None), PlaybackSession.last_event_at >= cutoff)) or 0
     versions = dict(db.execute(select(PlaybackSession.app_version, func.count()).where(*session_filters)
                                .group_by(PlaybackSession.app_version)).all())
+    client_sessions = db.scalars(select(PlaybackSession).where(*session_filters)).all()
+    clients: dict[str, dict[str, int | float]] = {
+        "cli": {"sessions": 0, "unique_listeners": 0, "current_listeners": 0, "listening_minutes": 0.0},
+        "web": {"sessions": 0, "unique_listeners": 0, "current_listeners": 0, "listening_minutes": 0.0},
+    }
+    session_types = {session.id: session.client_type for session in client_sessions}
+    for client_type in ("cli", "web"):
+        selected = [session for session in client_sessions if session.client_type == client_type]
+        clients[client_type]["sessions"] = len(selected)
+        clients[client_type]["unique_listeners"] = len({session.user_id for session in selected})
+        clients[client_type]["current_listeners"] = len({session.user_id for session in selected
+            if session.ended_at is None and session.last_event_at and session.last_event_at.replace(tzinfo=timezone.utc) >= cutoff})
+        seconds = sum(min(60.0, max(0.0, (right.client_time - left.client_time).total_seconds()))
+                      for session_id, values in by_session.items() if session_types.get(session_id) == client_type
+                      for left, right in zip(values, values[1:]))
+        clients[client_type]["listening_minutes"] = round(seconds / 60, 2)
+    if user_id is None:
+        public_events = db.scalars(select(PublicPlaybackEvent).where(
+            PublicPlaybackEvent.station_id == station_id)).all()
+        public_sessions = {event.session_id for event in public_events}
+        public_by_session: dict[str, list[PublicPlaybackEvent]] = {}
+        for event in public_events:
+            public_by_session.setdefault(event.session_id, []).append(event)
+        active_public = {session for session, values in public_by_session.items()
+                         if values[-1].received_at.replace(tzinfo=timezone.utc) >= cutoff
+                         and values[-1].event_type != "session_ended"}
+        for event in public_events:
+            key = f"web_{event.event_type}"
+            counts[key] = counts.get(key, 0) + 1
+        listeners.update(f"web:{session}" for session in public_sessions)
+        current += len(active_public)
+        if public_sessions:
+            versions["web-public"] = len(public_sessions)
+        clients["web"]["sessions"] += len(public_sessions)
+        clients["web"]["unique_listeners"] += len(public_sessions)
+        clients["web"]["current_listeners"] += len(active_public)
+        public_seconds = sum(min(60.0, max(0.0, (right.client_time - left.client_time).total_seconds()))
+                             for values in public_by_session.values() for left, right in zip(values, values[1:]))
+        clients["web"]["listening_minutes"] = round(float(clients["web"]["listening_minutes"]) + public_seconds / 60, 2)
+        listened += sum(min(60.0, max(0.0, (right.client_time - left.client_time).total_seconds()))
+                        for values in public_by_session.values()
+                        for left, right in zip(values, values[1:]))
     return MetricsResponse(station_id=station_id, unique_listeners=len(listeners),
                            listening_minutes=round(listened / 60, 2), current_listeners=current,
-                           event_counts=counts, player_versions=versions)
+                           event_counts=counts, player_versions=versions, clients=clients)
 
 
 @router.get("/stations/{station_id}/metrics", response_model=MetricsResponse)

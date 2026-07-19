@@ -2,8 +2,8 @@
 
 ## Goals
 
-Web Radio gives a small trusted group a shared, radio-like listening experience
-without sending the music through the server. Everyone hears the scheduled asset
+Web Radio provides a public, shared radio-like listening experience backed by
+station-owned audio uploaded to the server. Everyone hears the scheduled asset
 at approximately the same position, may cache a schedule for offline use, and can
 rejoin live playback after network interruption. Station administrators can see
 aggregate and per-member listening history subject to disclosed privacy rules.
@@ -21,18 +21,18 @@ One user can belong to multiple stations with a different role in each.
 ## Primary workflow
 
 1. An owner creates a station and invites members.
-2. An admin scans the canonical folder with the local scanner. The scanner reads
-   tags, duration, and audio properties and computes a SHA-256 content hash.
-3. The admin previews differences, then uploads metadata and hashes—not music—to
-   the server. Publishing produces a numbered catalog manifest.
-4. Every listener chooses their corresponding local folder. Their player scans
-   it and maps files to manifest asset IDs by hash. Paths never leave the device.
+2. An admin uploads the canonical directory through the CLI or management UI and
+   explicitly confirms their right to host and publicly play it.
+3. The server hashes and probes each audio file, stores it under an opaque key,
+   and publishes a numbered catalog manifest.
+4. Anonymous listeners open the public page and stream the shared scheduled
+   audio directly from the server.
 5. A scheduler builds a UTC timeline, validates gaps and overlaps, then publishes
    an immutable revision.
-6. Players fetch the current revision and a future window, synchronize clocks,
-   and play the item whose interval contains the current station time.
-7. Players periodically submit batched playback events. Loss of connectivity
-   does not stop playback while a cached revision and required files exist.
+6. Players fetch current/next items, synchronize to server time, and seek into
+   the item whose interval contains the current station time.
+7. The public web player submits bounded anonymous events for aggregate metrics;
+   authenticated local players retain the durable offline event queue.
 
 ## Voice drops
 
@@ -58,10 +58,7 @@ next playable item at its scheduled offset. Never shift later items forward.
 
 ## Deliberate non-goals for version 1
 
-- hosting or streaming the shared music library;
-- public radio discovery or anonymous listening;
 - DRM or prevention of copying local files;
 - automatic DJ transitions, loudness normalization, or crossfade;
 - collaborative real-time schedule editing;
 - billing and subscription management.
-

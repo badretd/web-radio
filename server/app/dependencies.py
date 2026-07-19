@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from .config import get_settings
 from .db import get_db
 from .errors import ApiError
-from .models import Membership, Role, User, UserStatus
+from .models import Device, LoginSession, Membership, Role, User, UserStatus, utcnow
 from .security import TokenManager
 
 
@@ -41,6 +41,14 @@ def current_principal(
     user = db.get(User, user_id)
     if user is None or user.status != UserStatus.active:
         raise ApiError(401, "invalid_token", "The access token is invalid or expired")
+    session = db.get(LoginSession, session_id)
+    device = db.get(Device, device_id)
+    now = utcnow()
+    expired = session is not None and session.expires_at.replace(tzinfo=now.tzinfo) <= now
+    if (session is None or session.user_id != user.id or session.device_id != device_id or
+            session.revoked_at is not None or expired or device is None or
+            device.user_id != user.id or device.revoked_at is not None):
+        raise ApiError(401, "invalid_token", "The access token is invalid or expired")
     return Principal(user, session_id, device_id)
 
 
@@ -59,4 +67,3 @@ def require_station_role(
     if membership is None or ROLE_LEVEL[membership.role] < ROLE_LEVEL[minimum]:
         raise ApiError(404, "station_not_found", "Station not found")
     return membership
-
