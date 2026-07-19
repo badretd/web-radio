@@ -60,30 +60,34 @@ def test_fixed_window_limiter_expires_entries(monkeypatch):
     assert limiter.allow("key") is True
 
 
-def test_sqlite_backup_command(tmp_path, monkeypatch, capsys):
-    source = tmp_path / "source.db"
-    destination = tmp_path / "nested" / "backup.db"
-    with sqlite3.connect(source) as db:
-        db.execute("CREATE TABLE sample (value TEXT)")
-        db.execute("INSERT INTO sample VALUES ('preserved')")
-    settings = Settings(database_url=f"sqlite:///{source}", jwt_key_path=tmp_path / "key.pem", refresh_hash_key="a-long-enough-test-key")
+def test_postgresql_backup_command(tmp_path, monkeypatch, capsys):
+    destination = tmp_path / "nested" / "backup.dump"
+    settings = Settings(database_url="postgresql+psycopg://radio:secret@db/radio",
+                        jwt_key_path=tmp_path / "key.pem",
+                        refresh_hash_key="a-long-enough-test-key")
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     monkeypatch.setattr(sys, "argv", ["web-radio-backup", str(destination)])
+    called = {}
+    def run(command, check):
+        called["command"] = command
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"PGDMP")
+    monkeypatch.setattr(cli.subprocess, "run", run)
     cli.backup()
-    with sqlite3.connect(destination) as db:
-        assert db.execute("SELECT value FROM sample").fetchone()[0] == "preserved"
+    assert called["command"][0] == "pg_dump"
+    assert called["command"][2].startswith("postgresql://")
+    assert destination.read_bytes() == b"PGDMP"
     assert "Backup created:" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("database_url,destination_kind,error", [
-    ("postgresql://localhost/radio", "new", "only supports SQLite"),
-    ("sqlite:///{source}", "existing", "already exists"),
-    ("sqlite:///{source}", "same", "must differ"),
+    ("sqlite:///{source}", "new", "requires PostgreSQL"),
+    ("postgresql://localhost/radio", "existing", "already exists"),
 ])
 def test_backup_command_rejects_invalid_targets(tmp_path, monkeypatch, database_url, destination_kind, error):
     source = tmp_path / "source.db"
     source.touch()
-    destination = source if destination_kind == "same" else tmp_path / "destination.db"
+    destination = tmp_path / "destination.dump"
     if destination_kind == "existing":
         destination.touch()
     url = database_url.format(source=source)

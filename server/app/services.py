@@ -8,7 +8,7 @@ from .config import Settings
 from .errors import ApiError
 from .models import (
     Asset, AssetStatus, AuditEvent, CatalogEntry, CatalogVersion, Device,
-    CatalogShuffleConfig, LoginSession, RefreshToken, ScheduleDraft, ScheduleItem, ScheduleRevision, User, utcnow,
+    CatalogShuffleConfig, LoginSession, RefreshToken, ScheduleDraft, ScheduleItem, ScheduleRevision, Station, User, utcnow,
 )
 from .schemas import CatalogImportItem, ScheduleDraftItem
 from .security import TokenManager, keyed_token_hash, new_opaque_token
@@ -176,6 +176,8 @@ def publish_catalog(
     if db.bind and db.bind.dialect.name == "sqlite":
         db.commit()
         db.execute(text("BEGIN IMMEDIATE"))
+    else:
+        db.execute(select(Station.id).where(Station.id == station_id).with_for_update())
     preview_catalog(db, station_id, items)  # validates duplicate hash conflicts
     unique = {item.sha256: item for item in items}
     known = {
@@ -263,6 +265,8 @@ def publish_schedule(db: Session, station_id: uuid.UUID, publisher_user_id: uuid
     if db.bind and db.bind.dialect.name == "sqlite":
         db.commit()
         db.execute(text("BEGIN IMMEDIATE"))
+    else:
+        db.execute(select(Station.id).where(Station.id == station_id).with_for_update())
     draft = db.get(ScheduleDraft, station_id)
     if draft is None or not draft.items:
         raise ApiError(422, "empty_schedule", "The schedule draft is empty")

@@ -58,6 +58,11 @@ def test_web_pages_are_available_and_private_audio_is_hidden(client, station):
     assert client.get("/").status_code == 200
     assert client.get("/admin").status_code == 200
     assert "Web Radio" in client.get("/").text
+    assert 'id="volume"' in client.get("/").text
+    admin_script = client.get("/static/admin.js").text
+    assert "sessionStorage" not in admin_script
+    assert "browser_session:true" in admin_script
+    assert "[hidden]{display:none!important}" in client.get("/static/enhancements.css").text
     assert client.get(f"/api/v1/public/stations/{station[1]['id']}/now").status_code == 404
 
 
@@ -68,3 +73,21 @@ def test_upload_requires_rights_declaration(client, station):
         files=[("files", ("song.wav", wav_bytes(), "audio/wav"))])
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "rights_declaration_required"
+
+
+def test_public_listener_identity_survives_new_playback_sessions(client, station):
+    owner, radio = station
+    station_id = radio["id"]
+    assert client.patch(f"/api/v1/stations/{station_id}/public", headers=owner["headers"],
+                        json={"public": True}).status_code == 200
+    url = f"/api/v1/public/stations/{station_id}/events"
+    now = datetime.now(timezone.utc).isoformat()
+    for session_id in ("page-session-one", "page-session-two"):
+        assert client.post(url, json={
+            "session_id": session_id, "listener_id": "stable-browser-listener",
+            "event_type": "heartbeat", "client_time": now, "position_ms": 0,
+        }).status_code == 202
+    metrics = client.get(f"/api/v1/stations/{station_id}/metrics",
+                         headers=owner["headers"]).json()
+    assert metrics["unique_listeners"] == 1
+    assert metrics["clients"]["web"]["unique_listeners"] == 1

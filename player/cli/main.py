@@ -169,7 +169,7 @@ def main() -> None:
         elif args.command == "session-end": output(client.request("PATCH", f"/playback-sessions/{args.session_id}", {})[0])
         elif args.command == "metrics": output(client.request("GET", f"/stations/{args.station_id}/metrics" + ("/me" if args.mine else ""))[0])
         elif args.command == "play": play_station(client, args)
-    except (ClientError, OSError, ValueError) as error:
+    except (ClientError, OSError, RuntimeError, ValueError) as error:
         parser().error(str(error))
 
 
@@ -217,8 +217,8 @@ def play_station(client, args) -> None:
             schedule, mappings = bundle["schedule"], bundle["availability"]
             now = lambda: datetime.now(timezone.utc)
         else:
+            manifest, _ = client.request("GET", f"/stations/{args.station_id}/catalog/manifest")
             if args.roots:
-                manifest, _ = client.request("GET", f"/stations/{args.station_id}/catalog/manifest")
                 records = scan_roots(args.roots, args.scan_cache)
                 cache.store_manifest(manifest)
                 result = cache.reconcile(args.station_id, records, manifest)
@@ -227,14 +227,24 @@ def play_station(client, args) -> None:
             clock.sample(lambda: parse_utc(client.request("GET", "/time")[0]["server_time"]))
             current = clock.now()
             schedule, _ = client.request("GET", f"/stations/{args.station_id}/schedule",
-                query={"from": (current - timedelta(hours=1)).isoformat(), "to": (current + timedelta(days=1)).isoformat()})
+                query={"from": current.isoformat(), "to": (current + timedelta(days=1)).isoformat()})
             mappings, now = cache.asset_mappings(args.station_id), clock.now
             if not mappings:
-                raise ValueError(
-                    "No local files are mapped for this station. Run play with "
-                    "--root PATH_TO_MUSIC (or run manifest, then reconcile) first.")
+                mappings = {
+                    str(asset["asset_id"]):
+                    f"{args.server.rstrip('/')}/api/v1/public/stations/{args.station_id}/assets/{asset['asset_id']}/audio"
+                    for asset in manifest.get("assets", []) if asset.get("status") == "available"
+                }
+                if not mappings:
+                    raise ValueError("The station catalog has no playable audio assets.")
+                print("No reconciled local files found; streaming hosted station audio.")
         backend = create_audio_backend(args.backend)
         timeline = Timeline(schedule)
+        initial_target = timeline.target(now())
+        if initial_target.mode != "play":
+            raise ValueError(
+                f"Schedule revision {timeline.revision} does not contain a playable item "
+                "at the current station time.")
         if args.display == "visualizer":
             display = TerminalVisualizer(band_count=args.visualizer_bands,
                                          fps=args.visualizer_fps,

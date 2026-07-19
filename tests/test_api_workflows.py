@@ -13,6 +13,18 @@ def error_code(response):
 def test_health_and_validation_error(client):
     assert client.get("/health/live").json() == {"status": "ok"}
     assert client.get("/health/ready").json() == {"status": "ok"}
+
+
+def test_interactive_api_docs_have_a_working_docs_only_csp(client):
+    docs = client.get("/docs")
+    assert docs.status_code == 200
+    assert "SwaggerUIBundle" in docs.text
+    policy = docs.headers["content-security-policy"]
+    assert "https://cdn.jsdelivr.net" in policy
+    assert "script-src 'self' 'unsafe-inline'" in policy
+    assert client.get("/openapi.json").status_code == 200
+    regular_policy = client.get("/").headers["content-security-policy"]
+    assert "https://cdn.jsdelivr.net" not in regular_policy
     response = client.post("/api/v1/auth/register", json={"email": "bad", "password": "short"})
     assert response.status_code == 422
     assert error_code(response) == "validation_error"
@@ -69,6 +81,37 @@ def test_me_lists_memberships_and_devices(client, station):
     assert response.status_code == 200
     assert response.json()["memberships"] == [{"station_id": created["id"], "station_name": "Test Radio", "role": "owner"}]
     assert response.json()["devices"][0]["label"] == "Device 1"
+
+
+def test_browser_session_uses_cookie_without_exposing_refresh_token(client, account):
+    created = account("browser@example.com")
+    response = client.post("/api/v1/auth/login", json={
+        "email": created["email"], "password": created["password"],
+        "device_label": "Studio", "platform": "web", "browser_session": True,
+    })
+    assert response.status_code == 200
+    assert response.json()["refresh_token"] is None
+    assert "HttpOnly" in response.headers["set-cookie"]
+
+
+def test_owner_can_list_update_and_remove_station_members(client, account, station):
+    owner, radio = station
+    listener = account("member@example.com")
+    invitation = client.post(
+        f"/api/v1/stations/{radio['id']}/invitations", headers=owner["headers"],
+        json={"role": "listener"}).json()
+    client.post("/api/v1/invitations/accept", headers=listener["headers"],
+                json={"token": invitation["token"]})
+    members_url = f"/api/v1/stations/{radio['id']}/members"
+    members = client.get(members_url, headers=owner["headers"])
+    assert {member["email"] for member in members.json()} == {owner["email"], listener["email"]}
+    listener_id = next(member["user_id"] for member in members.json()
+                       if member["email"] == listener["email"])
+    changed = client.patch(f"{members_url}/{listener_id}", headers=owner["headers"],
+                           json={"role": "scheduler"})
+    assert changed.status_code == 200 and changed.json()["role"] == "scheduler"
+    assert client.delete(f"{members_url}/{listener_id}", headers=owner["headers"]).status_code == 204
+    assert len(client.get(members_url, headers=owner["headers"]).json()) == 1
 
 
 def test_station_timezone_and_cross_station_access(client, account, station):

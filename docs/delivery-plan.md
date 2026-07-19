@@ -3,7 +3,7 @@
 ## Phase 1: server foundation
 
 - FastAPI application, settings, health checks, SQLAlchemy models, and Alembic.
-- SQLite connection policy: WAL, foreign keys, busy timeout, and backup command.
+- PostgreSQL connection policy, health checks, migrations, and backup command.
 - Users, stations, memberships, device sessions, refresh rotation, and audit log.
 - Contract tests proving cross-station access is denied for every resource type.
 
@@ -62,4 +62,3 @@ replacement, offline recovery, and database restore.
 - whether station-owned voice-drop delivery is required;
 - email provider, password recovery, and mandatory MFA policy;
 - jurisdiction-specific privacy, music licensing, and retention requirements.
-

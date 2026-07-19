@@ -6,7 +6,7 @@
 
 A FastAPI application owns identity, station membership, catalogs, published
 schedules, device state, and telemetry. SQLAlchemy 2.x is the persistence layer.
-SQLite is suitable for one process and a small group; run schema changes through
+PostgreSQL is the authoritative server database; run schema changes through
 Alembic and enable WAL mode, foreign keys, and a busy timeout on every connection.
 
 The server is authoritative for UTC schedule timestamps and revision numbers.
@@ -39,7 +39,7 @@ operators remain responsible for licensing and storage security.
 ## Runtime flow
 
 ```text
-canonical folder -> scanner -> catalog metadata/hashes -> FastAPI -> SQLite
+canonical folder -> scanner -> catalog metadata/hashes -> FastAPI -> PostgreSQL
                                             |
                                             v
 admin UI -> draft schedule -> published revision -> player cache
@@ -66,13 +66,10 @@ docs/
 
 ## Deployment
 
-For the initial private deployment, run one FastAPI process behind a TLS reverse
-proxy and keep the SQLite file on local durable storage. Do not put SQLite on a
-network filesystem. Back up both the database and token-signing configuration.
-
-Move to PostgreSQL when multiple API workers are required, write contention is
-measurable, or operational needs exceed single-node failover. SQLAlchemy keeps
-that migration practical, but SQLite-specific behavior must have tests.
+The Compose deployment runs FastAPI behind Nginx with PostgreSQL and application
+data on persistent Docker volumes. Do not put database files on an arbitrary
+network filesystem. Back up PostgreSQL, uploaded audio, and signing keys together.
+Local player caches remain independently testable SQLite files.
 
 ## Time representation
 

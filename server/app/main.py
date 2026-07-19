@@ -41,10 +41,17 @@ async def request_context(request: Request, call_next):  # noqa: ANN001
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     if settings.environment.casefold() == "production":
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-    response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; media-src 'self'; script-src 'self'; "
-        "style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"
-    )
+    if request.url.path in {"/docs", "/redoc"}:
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data: "
+            "https://fastapi.tiangolo.com; connect-src 'self'; frame-ancestors 'none'"
+        )
+    else:
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; media-src 'self'; script-src 'self'; "
+            "style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"
+        )
     if request.url.path.startswith(("/static/", "/api/v1/public/stations/")):
         response.headers.setdefault("Cache-Control", "public, max-age=300")
     else:

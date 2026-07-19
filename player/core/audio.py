@@ -5,6 +5,7 @@ import random
 import shutil
 import subprocess
 from typing import Protocol, Sequence
+from urllib.parse import urlparse
 
 from .catalog import AUDIO_EXTENSIONS
 from .sync import PlaybackTarget
@@ -63,7 +64,8 @@ class LocalAudioAdapter:
         asset_id = str(target.item["asset_id"])
         path = self.asset_paths.get(asset_id)
         try:
-            if path is None or not Path(path).is_file():
+            remote = path is not None and urlparse(path).scheme in {"http", "https"}
+            if path is None or (not remote and not Path(path).is_file()):
                 raise FileNotFoundError(path or asset_id)
             self.backend.play(path, target.position_ms)
             return True

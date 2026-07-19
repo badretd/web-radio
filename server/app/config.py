@@ -12,7 +12,7 @@ class Settings(BaseSettings):
 
     app_name: str = "Web Radio"
     environment: str = "development"
-    database_url: str = "sqlite:///./data/web-radio.db"
+    database_url: str = "postgresql+psycopg://web_radio:web_radio@127.0.0.1:5432/web_radio"
     sqlite_busy_timeout_ms: int = 5_000
     jwt_key_path: Path = Path("./data/jwt-ed25519.pem")
     offline_key_path: Path = Path("./data/offline-ed25519.pem")
@@ -37,10 +37,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def production_safety(self):
-        if self.environment.casefold() == "production":
+        environment = self.environment.casefold()
+        if environment.startswith("production"):
             if self.refresh_hash_key == "development-only-change-me":
                 raise ValueError("WEB_RADIO_REFRESH_HASH_KEY must be changed in production")
-            if not self.secure_cookies:
+            if environment == "production" and not self.secure_cookies:
                 raise ValueError("secure cookies are required in production")
         return self
 

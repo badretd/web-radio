@@ -6,7 +6,7 @@ import pytest
 
 from player.core.audio import (FfplayBackend, LocalAudioAdapter, ShuffleCycle,
                                create_audio_backend, directory_audio_files)
-from player.core.sync import RevisionSelector, SynchronizedClock, Timeline, parse_utc
+from player.core.sync import PlaybackTarget, RevisionSelector, SynchronizedClock, Timeline, parse_utc
 from player.core.display import spectrum_bands
 
 
@@ -111,6 +111,20 @@ def test_audio_backend_auto_reports_missing_players(monkeypatch):
     monkeypatch.setattr("player.core.audio.shutil.which", lambda name: None)
     with pytest.raises(RuntimeError, match="mpv or ffplay"):
         create_audio_backend()
+
+
+def test_local_audio_adapter_allows_hosted_http_audio():
+    class Backend:
+        def __init__(self): self.played = None
+        def play(self, path, position_ms): self.played = (path, position_ms)
+        def silence(self): pass
+        def wait(self): pass
+
+    backend = Backend()
+    adapter = LocalAudioAdapter(backend, {"asset": "http://radio.test/audio/asset"})
+    target = PlaybackTarget(mode="play", item={"asset_id": "asset"}, position_ms=1250)
+    assert adapter.apply(target) is True
+    assert backend.played == ("http://radio.test/audio/asset", 1250)
 
 
 def test_shuffle_cycle_plays_every_file_before_repeating_and_avoids_boundary_repeat(tmp_path):

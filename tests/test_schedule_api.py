@@ -93,6 +93,12 @@ def test_catalog_shuffle_publishes_no_repeat_cycles_and_auto_extends(client, sta
         json={"horizon_days": 1, "starts_at": start.isoformat(), "seed": "test-seed"})
     assert configured.status_code == 200
     assert configured.json()["enabled"] is True
+    saved = client.get(
+        f"/api/v1/stations/{radio['id']}/schedule/catalog-shuffle",
+        headers=owner["headers"])
+    assert saved.status_code == 200
+    assert saved.json()["enabled"] is True
+    assert saved.json()["horizon_days"] == 1
     first = client.get(
         f"/api/v1/stations/{radio['id']}/schedule", headers=owner["headers"],
         params={"from": start.isoformat(), "to": (start + timedelta(days=1)).isoformat()})

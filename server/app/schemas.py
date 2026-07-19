@@ -26,15 +26,17 @@ class LoginRequest(BaseModel):
     password: str = Field(max_length=256)
     device_label: str = Field(min_length=1, max_length=100)
     platform: str = Field(min_length=1, max_length=50)
+    browser_session: bool = False
 
 
 class RefreshRequest(BaseModel):
     refresh_token: str | None = None
+    browser_session: bool = False
 
 
 class TokenResponse(BaseModel):
     access_token: str
-    refresh_token: str
+    refresh_token: str | None = None
     token_type: str = "bearer"
     expires_in: int
 
@@ -62,6 +64,17 @@ class DeviceView(BaseModel):
 class MembershipView(BaseModel):
     station_id: uuid.UUID
     station_name: str
+    role: Role
+
+
+class StationMemberView(BaseModel):
+    user_id: uuid.UUID
+    email: str
+    role: Role
+    joined_at: datetime
+
+
+class MembershipUpdate(BaseModel):
     role: Role
 
 
@@ -265,6 +278,7 @@ class PublicStationView(BaseModel):
 
 class PublicPlaybackEventCreate(BaseModel):
     session_id: str = Field(min_length=8, max_length=100)
+    listener_id: str | None = Field(default=None, min_length=8, max_length=100)
     event_type: str = Field(pattern=r"^(session_started|session_ended|item_started|item_completed|heartbeat|error)$")
     asset_id: uuid.UUID | None = None
     client_time: datetime

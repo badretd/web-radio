@@ -1,6 +1,5 @@
 import argparse
-import sqlite3
-import argparse
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -29,22 +28,23 @@ def purge_events() -> None:
 
 
 def backup() -> None:
-    parser = argparse.ArgumentParser(description="Create a consistent SQLite backup")
+    parser = argparse.ArgumentParser(description="Create a PostgreSQL custom-format backup")
     parser.add_argument("destination", type=Path, help="Backup file path (must not already exist)")
     args = parser.parse_args()
     settings = get_settings()
-    if not settings.database_url.startswith("sqlite:///"):
-        parser.error("the backup command only supports SQLite")
-    source = Path(settings.database_url.removeprefix("sqlite:///"))
+    if not settings.database_url.startswith(("postgresql://", "postgresql+psycopg://")):
+        parser.error("the backup command requires PostgreSQL")
     destination = args.destination.resolve()
-    if source.resolve() == destination:
-        parser.error("destination must differ from the database")
     if destination.exists():
         parser.error("destination already exists")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(source) as source_db, sqlite3.connect(destination) as backup_db:
-        source_db.backup(backup_db)
-        backup_db.execute(
-            "PRAGMA user_version"
-        ).fetchone()
+    database_url = settings.database_url.replace("postgresql+psycopg://", "postgresql://", 1)
+    try:
+        subprocess.run(["pg_dump", "--dbname", database_url, "--format=custom",
+                        "--file", str(destination)], check=True)
+    except FileNotFoundError:
+        parser.error("pg_dump was not found; install PostgreSQL client tools")
+    except subprocess.CalledProcessError as error:
+        destination.unlink(missing_ok=True)
+        parser.error(f"pg_dump failed with exit code {error.returncode}")
     print(f"Backup created: {destination} at {datetime.now(timezone.utc).isoformat()}")

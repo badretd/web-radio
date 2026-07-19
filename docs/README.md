@@ -13,7 +13,7 @@ an anonymous browser player. The CLI local-file player remains available.
 - [Playback and synchronization](playback-and-sync.md) — online/offline playback,
   clock handling, and recovery.
 - [API contract](api.md) — proposed HTTP and WebSocket surface.
-- [Data model](data-model.md) — SQLAlchemy/SQLite entities and invariants.
+- [Data model](data-model.md) — SQLAlchemy/PostgreSQL entities and invariants.
 - [Authentication and access control](access-control.md) — tokens, roles,
   station membership, and device security.
 - [Observability and privacy](metrics-and-privacy.md) — listening events,

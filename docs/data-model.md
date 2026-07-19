@@ -37,9 +37,8 @@ restrict or soft-delete where history references the row.
 - Event timestamps record both client-estimated server time and server receipt
   time; client time is never trusted for authorization.
 
-SQLite cannot express every invariant cleanly. Enforce them in service-layer
-transactions and integration tests as well as with unique/check constraints.
-Publishing should use `BEGIN IMMEDIATE` to serialize writers in the SQLite phase.
+PostgreSQL constraints, service-layer transactions, and integration tests enforce
+the invariants together. Publication locks and writes a revision atomically.
 
 ## Migration rules
 
@@ -47,4 +46,3 @@ Alembic migrations are mandatory from the first schema. Never use `create_all()`
 as a production migration mechanism. Every migration must have an upgrade path,
 document backup requirements for destructive transformations, and be tested from
 the previous released database version.
-

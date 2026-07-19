@@ -48,5 +48,4 @@ station-leave flow that applies the documented deletion policy.
 Use structured logs with request IDs, route templates, latency, status, and safe
 principal IDs. Never log tokens, passwords, invitation secrets, raw authorization
 headers, or complete imported metadata payloads. Track API latency/error rate,
-SQLite lock time, WebSocket connections, event queue lag, and publication errors.
-
+PostgreSQL pool saturation, WebSocket connections, event queue lag, and publication errors.

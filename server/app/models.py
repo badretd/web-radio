@@ -261,6 +261,7 @@ class PublicPlaybackEvent(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     station_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("stations.id", ondelete="RESTRICT"), index=True)
     session_id: Mapped[str] = mapped_column(String(100), index=True)
+    listener_id: Mapped[str | None] = mapped_column(String(100), index=True)
     event_type: Mapped[str] = mapped_column(String(30), index=True)
     asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="RESTRICT"))
     client_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))

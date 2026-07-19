@@ -1,0 +1,42 @@
+name: CI
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: web_radio_test
+          POSTGRES_USER: web_radio
+          POSTGRES_PASSWORD: test-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U web_radio -d web_radio_test"
+          --health-interval 10s --health-timeout 5s --health-retries 10
+    env:
+      WEB_RADIO_DATABASE_URL: postgresql+psycopg://web_radio:test-password@127.0.0.1:5432/web_radio_test
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - run: pip install -e ".[test]"
+      - run: pytest --cov=server.app --cov-report=term-missing --cov-fail-under=85
+      - run: alembic upgrade head
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t web-radio:test .
+      - run: docker compose config
+        env:
+          POSTGRES_PASSWORD: ci-database-password
+          WEB_RADIO_REFRESH_HASH_KEY: ci-refresh-hash-key-that-is-long-enough

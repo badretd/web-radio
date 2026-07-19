@@ -46,6 +46,8 @@ from .schemas import (
     LoginRequest,
     MeResponse,
     MembershipView,
+    MembershipUpdate,
+    StationMemberView,
     RefreshRequest,
     RegisterRequest,
     RegisterResponse,
@@ -107,10 +109,10 @@ def server_time() -> dict[str, datetime]:
     return {"server_time": utcnow()}
 
 
-def token_response(access: str, refresh: str, settings: Settings) -> TokenResponse:
+def token_response(access: str, refresh: str, settings: Settings, *, browser_session: bool = False) -> TokenResponse:
     return TokenResponse(
         access_token=access,
-        refresh_token=refresh,
+        refresh_token=None if browser_session else refresh,
         expires_in=settings.access_token_minutes * 60,
     )
 
@@ -203,7 +205,7 @@ def login(
     audit(db, "auth.login", "session", actor_user_id=user.id, target_id=session.id)
     db.commit()
     set_refresh_cookie(response, refresh, app_settings)
-    return token_response(access, refresh, app_settings)
+    return token_response(access, refresh, app_settings, browser_session=body.browser_session)
 
 
 @router.post("/auth/refresh", response_model=TokenResponse)
@@ -220,11 +222,12 @@ def refresh(
         raise ApiError(401, "invalid_refresh_token", "The refresh token is invalid")
     if body.refresh_token is None:
         origin = request.headers.get("origin")
-        if origin is None or origin not in app_settings.allowed_origins:
+        same_origin = f"{request.url.scheme}://{request.url.netloc}"
+        if origin is None or origin not in {*app_settings.allowed_origins, same_origin}:
             raise ApiError(403, "csrf_check_failed", "The request origin is not allowed")
     access, rotated = rotate_refresh_token(db, raw, app_settings, token_manager)
     set_refresh_cookie(response, rotated, app_settings)
-    return token_response(access, rotated, app_settings)
+    return token_response(access, rotated, app_settings, browser_session=body.browser_session)
 
 
 @router.post("/auth/logout", status_code=204)
@@ -411,6 +414,71 @@ def invite(
     audit(db, "invitation.created", "invitation", actor_user_id=principal.user.id, station_id=station_id, target_id=invitation.id, details={"role": body.role.value})
     db.commit()
     return InvitationView(id=invitation.id, station_id=station_id, role=body.role, expires_at=invitation.expires_at, token=raw)
+
+
+@router.get("/stations/{station_id}/members", response_model=list[StationMemberView])
+def list_station_members(
+    station_id: uuid.UUID,
+    principal: Principal = Depends(current_principal),
+    db: Session = Depends(get_db),
+) -> list[StationMemberView]:
+    require_station_role(db, station_id, principal.user.id, Role.admin)
+    rows = db.execute(
+        select(Membership, User)
+        .join(User, User.id == Membership.user_id)
+        .where(Membership.station_id == station_id)
+        .order_by(User.email)
+    ).all()
+    return [StationMemberView(user_id=user.id, email=user.email, role=member.role,
+                              joined_at=member.created_at) for member, user in rows]
+
+
+@router.patch("/stations/{station_id}/members/{user_id}", response_model=StationMemberView)
+def update_station_member(
+    station_id: uuid.UUID,
+    user_id: uuid.UUID,
+    body: MembershipUpdate,
+    principal: Principal = Depends(current_principal),
+    db: Session = Depends(get_db),
+) -> StationMemberView:
+    actor = require_station_role(db, station_id, principal.user.id, Role.admin)
+    member = db.scalar(select(Membership).where(
+        Membership.station_id == station_id, Membership.user_id == user_id))
+    user = db.get(User, user_id)
+    if member is None or user is None:
+        raise ApiError(404, "member_not_found", "Station member not found")
+    if member.role == Role.owner or body.role == Role.owner:
+        raise ApiError(403, "owner_role_protected", "Station ownership cannot be changed here")
+    if actor.role != Role.owner and (member.role == Role.admin or body.role == Role.admin):
+        raise ApiError(403, "role_not_assignable", "Only an owner can manage administrators")
+    member.role = body.role
+    audit(db, "membership.updated", "membership", actor_user_id=principal.user.id,
+          station_id=station_id, target_id=member.id, details={"role": body.role.value})
+    db.commit()
+    return StationMemberView(user_id=user.id, email=user.email, role=member.role,
+                             joined_at=member.created_at)
+
+
+@router.delete("/stations/{station_id}/members/{user_id}", status_code=204)
+def remove_station_member(
+    station_id: uuid.UUID,
+    user_id: uuid.UUID,
+    principal: Principal = Depends(current_principal),
+    db: Session = Depends(get_db),
+) -> None:
+    actor = require_station_role(db, station_id, principal.user.id, Role.admin)
+    member = db.scalar(select(Membership).where(
+        Membership.station_id == station_id, Membership.user_id == user_id))
+    if member is None:
+        raise ApiError(404, "member_not_found", "Station member not found")
+    if member.role == Role.owner:
+        raise ApiError(403, "owner_role_protected", "The station owner cannot be removed")
+    if actor.role != Role.owner and member.role == Role.admin:
+        raise ApiError(403, "role_not_assignable", "Only an owner can remove administrators")
+    audit(db, "membership.removed", "membership", actor_user_id=principal.user.id,
+          station_id=station_id, target_id=member.id, details={"user_id": str(user_id)})
+    db.delete(member)
+    db.commit()
 
 
 @router.post("/invitations/accept", response_model=StationView)
@@ -652,6 +720,26 @@ def configure_catalog_shuffle(
                               next_starts_at=config.next_starts_at, revision=revision.revision)
 
 
+@router.get("/stations/{station_id}/schedule/catalog-shuffle", response_model=CatalogShuffleView)
+def get_catalog_shuffle(
+    station_id: uuid.UUID,
+    principal: Principal = Depends(current_principal),
+    db: Session = Depends(get_db),
+) -> CatalogShuffleView:
+    require_station_role(db, station_id, principal.user.id, Role.scheduler)
+    config = db.get(CatalogShuffleConfig, station_id)
+    if config is None:
+        return CatalogShuffleView(station_id=station_id, enabled=False, horizon_days=7,
+                                  next_starts_at=utcnow())
+    revision = db.scalar(select(ScheduleRevision).where(
+        ScheduleRevision.station_id == station_id).order_by(
+            ScheduleRevision.revision.desc()).limit(1))
+    return CatalogShuffleView(station_id=station_id, enabled=config.enabled,
+                              horizon_days=config.horizon_days,
+                              next_starts_at=config.next_starts_at,
+                              revision=revision.revision if revision else None)
+
+
 def schedule_view(revision: ScheduleRevision, now: datetime) -> ScheduleResponse:
     def as_utc(value: datetime) -> datetime:
         return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
@@ -771,7 +859,8 @@ def public_player_event(station_id: uuid.UUID, body: PublicPlaybackEventCreate,
             Asset.id == body.asset_id, Asset.station_id == station_id)) is None:
         raise ApiError(422, "asset_not_found", "Asset does not belong to this station")
     db.add(PublicPlaybackEvent(
-        station_id=station_id, session_id=body.session_id, event_type=body.event_type,
+        station_id=station_id, session_id=body.session_id, listener_id=body.listener_id,
+        event_type=body.event_type,
         asset_id=body.asset_id, client_time=body.client_time,
         position_ms=body.position_ms))
     db.commit()
@@ -919,8 +1008,12 @@ def metric_view(db: Session, station_id: uuid.UUID, user_id: uuid.UUID | None = 
         clients[client_type]["listening_minutes"] = round(seconds / 60, 2)
     if user_id is None:
         public_events = db.scalars(select(PublicPlaybackEvent).where(
-            PublicPlaybackEvent.station_id == station_id)).all()
+            PublicPlaybackEvent.station_id == station_id).order_by(
+                PublicPlaybackEvent.session_id, PublicPlaybackEvent.received_at,
+                PublicPlaybackEvent.id)).all()
         public_sessions = {event.session_id for event in public_events}
+        public_listeners = {event.listener_id or f"legacy:{event.session_id}"
+                            for event in public_events}
         public_by_session: dict[str, list[PublicPlaybackEvent]] = {}
         for event in public_events:
             public_by_session.setdefault(event.session_id, []).append(event)
@@ -930,12 +1023,12 @@ def metric_view(db: Session, station_id: uuid.UUID, user_id: uuid.UUID | None = 
         for event in public_events:
             key = f"web_{event.event_type}"
             counts[key] = counts.get(key, 0) + 1
-        listeners.update(f"web:{session}" for session in public_sessions)
+        listeners.update(f"web:{listener}" for listener in public_listeners)
         current += len(active_public)
         if public_sessions:
             versions["web-public"] = len(public_sessions)
         clients["web"]["sessions"] += len(public_sessions)
-        clients["web"]["unique_listeners"] += len(public_sessions)
+        clients["web"]["unique_listeners"] += len(public_listeners)
         clients["web"]["current_listeners"] += len(active_public)
         public_seconds = sum(min(60.0, max(0.0, (right.client_time - left.client_time).total_seconds()))
                              for values in public_by_session.values() for left, right in zip(values, values[1:]))
