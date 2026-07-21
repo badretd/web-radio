@@ -63,6 +63,11 @@ def test_web_pages_are_available_and_private_audio_is_hidden(client, station):
     assert "sessionStorage" not in admin_script
     assert "browser_session:true" in admin_script
     assert "[hidden]{display:none!important}" in client.get("/static/enhancements.css").text
+    player_script = client.get("/static/player.js").text
+    assert "item.asset_id}:${item.starts_at}" in player_script
+    assert "Audio took too long to load" in player_script
+    assert "audio.playbackRate" in player_script
+    assert "visibilitychange" in player_script
     assert client.get(f"/api/v1/public/stations/{station[1]['id']}/now").status_code == 404
 
 

@@ -64,6 +64,12 @@ footer{border-top:1px solid var(--line)}
 }
 @media(max-width:420px){.controls{flex-wrap:wrap}.toolbar{flex-wrap:wrap}.toolbar select,.toolbar button{width:100%}.player-card{padding-inline:18px}.now h1{font-size:2.8rem}.next{display:grid}.next strong{text-align:left}}
 
+/* Public player contrast and control states. */
+.player-page{--muted:#b5c2c0;--line:#354441;color:#f7faf9}.player-page .player-shell>header a{color:#eef7f5}.player-page .studio-link{padding:.45rem .8rem;border:1px solid #52625f;border-radius:999px;background:#0b1110cc}.player-page .studio-link:hover{background:#1b2927;border-color:#7b918d}
+.station-picker{gap:.3rem;color:#c4cfcd;font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.12em}.station-picker select{min-width:250px;color:#fff;background:#172321;border:1px solid #52625f;text-transform:none;letter-spacing:0}.status{flex:none;padding:.42rem .72rem;border:1px solid #325149;border-radius:999px;background:#0b1513;color:#dffbf4;font-weight:700}.status.offline{border-color:#765e36;background:#1c160d;color:#ffdca0}
+.player-card .muted,.history-panel .muted,footer{color:#b5c2c0}.progress{height:7px;background:#394744}.progress div{transition:width .25s linear}.player-controls .quiet{color:#f4f8f7;background:#182220;border-color:#50605d}.player-controls .quiet:hover{background:#253431}.play{box-shadow:0 8px 28px #20d9c22b}.play.is-playing{background:#d7e2df;color:#101615}.volume{color:#d1d9d7}.volume input{border:0;background:transparent}.next strong,.history-item strong{color:#f6faf9}.history-item .mono{color:#c6d1cf}.player-page button.text{color:#c4d0ce;text-decoration:underline;text-underline-offset:3px}
+@media(max-width:760px){.station-picker,.station-picker select{width:100%}.status{align-self:flex-start}}
+
 /* Minimal turquoise studio theme. */
 :root{--bg:#090b0b;--panel:#121515;--soft:#1a1e1d;--line:#292e2d;--text:#f5f7f6;--muted:#9ba4a1;--accent:#20d8c4}
 body{background:linear-gradient(145deg,#0b0e0d,#080909 45%,#0d1211);min-height:100vh}.shell{width:min(1240px,calc(100% - 40px))}.shell>header{height:68px;border-bottom:1px solid var(--line)}
