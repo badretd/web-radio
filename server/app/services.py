@@ -225,15 +225,33 @@ def publish_catalog(
     return catalog
 
 
-def validate_schedule(db: Session, station_id: uuid.UUID, items: list[ScheduleDraftItem]) -> tuple[list[dict], list[dict]]:
-    asset_ids = {item.asset_id for item in items}
+def validate_schedule(db: Session, station_id: uuid.UUID, items: list[ScheduleDraftItem], starts_at: datetime | None = None) -> tuple[list[dict], list[dict]]:
+    asset_ids = {item.asset_id for item in items if item.asset_id}
     assets = {asset.id: asset for asset in db.scalars(
         select(Asset).where(Asset.station_id == station_id, Asset.id.in_(asset_ids))
     ).all()} if asset_ids else {}
     errors: list[dict] = []
     normalized: list[dict] = []
-    cursor = None
+    cursor = starts_at or utcnow()
+    catalog = latest_catalog(db, station_id)
     for position, item in enumerate(items):
+        if item.block_type == "pause":
+            cursor += timedelta(milliseconds=item.pause_ms or 0)
+            continue
+        if item.block_type == "catalog":
+            if catalog is None:
+                errors.append({"position": position, "code": "catalog_not_published"})
+                continue
+            expanded = [ScheduleDraftItem(asset_id=entry.asset_id, notes=item.notes)
+                        for entry in catalog.entries if entry.asset.status == AssetStatus.available]
+            if not expanded:
+                errors.append({"position": position, "code": "catalog_empty"})
+            nested_errors, nested = validate_schedule(db, station_id, expanded, cursor)
+            errors.extend({**error, "position": position} for error in nested_errors)
+            normalized.extend(nested)
+            if nested:
+                cursor = nested[-1]["starts_at"] + timedelta(milliseconds=nested[-1]["duration_ms"])
+            continue
         asset = assets.get(item.asset_id)
         if asset is None:
             errors.append({"position": position, "code": "asset_not_found"})
@@ -247,17 +265,14 @@ def validate_schedule(db: Session, station_id: uuid.UUID, items: list[ScheduleDr
         effective = cue_out - item.cue_in_ms
         if item.duration_ms is not None and item.duration_ms != effective:
             errors.append({"position": position, "code": "duration_mismatch"})
-        starts_at = item.starts_at or cursor
-        if starts_at is None:
-            errors.append({"position": position, "code": "start_required"})
-            continue
-        if cursor is not None and starts_at < cursor:
-            errors.append({"position": position, "code": "items_overlap"})
-        normalized.append({
-            **item.model_dump(mode="python"), "starts_at": starts_at, "duration_ms": effective,
-            "cue_out_ms": cue_out, "asset": asset,
-        })
-        cursor = starts_at + timedelta(milliseconds=effective)
+        repeats = item.repeat_count if item.block_type == "loop" else 1
+        for _ in range(repeats):
+            normalized.append({
+                "asset_id": item.asset_id, "starts_at": cursor, "duration_ms": effective,
+                "cue_in_ms": item.cue_in_ms, "cue_out_ms": cue_out, "notes": item.notes,
+                "asset": asset,
+            })
+            cursor += timedelta(milliseconds=effective)
     return errors, normalized
 
 
@@ -271,9 +286,14 @@ def publish_schedule(db: Session, station_id: uuid.UUID, publisher_user_id: uuid
     if draft is None or not draft.items:
         raise ApiError(422, "empty_schedule", "The schedule draft is empty")
     items = [ScheduleDraftItem.model_validate(item) for item in draft.items]
-    errors, normalized = validate_schedule(db, station_id, items)
+    # Explicit starts remain supported for API/CLI compatibility. The studio omits
+    # starts_at, which anchors the published sequence to the moment of publication.
+    anchor = items[0].starts_at if items and items[0].starts_at is not None else utcnow()
+    errors, normalized = validate_schedule(db, station_id, items, anchor)
     if errors:
         raise ApiError(422, "invalid_schedule", "The schedule cannot be published", {"errors": errors})
+    if not normalized:
+        raise ApiError(422, "empty_schedule", "The schedule contains no playable tracks")
     catalog = latest_catalog(db, station_id)
     if catalog is None:
         raise ApiError(422, "catalog_not_published", "A catalog must be published first")

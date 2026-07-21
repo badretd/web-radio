@@ -205,12 +205,15 @@ class CatalogManifest(BaseModel):
 
 
 class ScheduleDraftItem(BaseModel):
-    asset_id: uuid.UUID
+    block_type: str = Field(default="track", pattern=r"^(track|loop|catalog|pause)$")
+    asset_id: uuid.UUID | None = None
     starts_at: datetime | None = None
     duration_ms: int | None = Field(default=None, gt=0)
     cue_in_ms: int = Field(default=0, ge=0)
     cue_out_ms: int | None = Field(default=None, gt=0)
     notes: str | None = Field(default=None, max_length=1000)
+    repeat_count: int = Field(default=2, ge=2, le=100)
+    pause_ms: int | None = Field(default=None, ge=1000, le=86_400_000)
 
     @field_validator("starts_at")
     @classmethod
@@ -221,15 +224,29 @@ class ScheduleDraftItem(BaseModel):
             raise ValueError("starts_at must include a UTC offset")
         return value.astimezone(timezone.utc)
 
+    @model_validator(mode="after")
+    def validate_block(self):
+        if self.block_type in {"track", "loop"} and self.asset_id is None:
+            raise ValueError("track and loop blocks require asset_id")
+        if self.block_type == "pause" and self.pause_ms is None:
+            raise ValueError("pause blocks require pause_ms")
+        return self
+
 
 class ScheduleDraftUpdate(BaseModel):
     items: list[ScheduleDraftItem] = Field(max_length=10000)
 
-    @model_validator(mode="after")
-    def first_item_needs_start(self):
-        if self.items and self.items[0].starts_at is None:
-            raise ValueError("the first schedule item must include starts_at")
-        return self
+
+class BroadcastControlRequest(BaseModel):
+    action: str = Field(pattern=r"^(next|skip|stop|resume)$")
+    seconds: int = Field(default=30, ge=1, le=600)
+
+
+class BroadcastControlView(BaseModel):
+    station_id: uuid.UUID
+    status: str
+    action: str
+    effective_at: datetime
 
 
 class ScheduleDraftView(BaseModel):

@@ -39,6 +39,8 @@ def parser() -> argparse.ArgumentParser:
     station = commands.add_parser("station-create", help="create a station"); station.add_argument("name"); station.add_argument("--timezone", default="UTC")
     station.add_argument("--slug")
     station = commands.add_parser("station-list", help="list accessible stations")
+    invitation = commands.add_parser("invitation-accept", help="accept a station invitation")
+    invitation.add_argument("token", help="invitation token or invitation URL")
     station = commands.add_parser("station-update", help="update a station"); station.add_argument("station_id"); station.add_argument("--name"); station.add_argument("--slug"); station.add_argument("--timezone")
     station = commands.add_parser("station-delete", help="delete an empty station"); station.add_argument("station_id")
     scan = commands.add_parser("scan", help="scan folders and emit a server import payload")
@@ -128,6 +130,14 @@ def main() -> None:
             if args.slug: body["slug"] = args.slug
             output(client.request("POST", "/stations", body)[0])
         elif args.command == "station-list": output(client.request("GET", "/stations")[0])
+        elif args.command == "invitation-accept":
+            token = args.token
+            if "://" in token:
+                from urllib.parse import parse_qs, urlparse
+                token = parse_qs(urlparse(token).query).get("invite", [""])[0]
+            if not token:
+                raise ValueError("The invitation URL does not contain an invite token")
+            output(client.request("POST", "/invitations/accept", {"token": token})[0])
         elif args.command == "station-update":
             body = {key: getattr(args, key) for key in ("name", "slug", "timezone") if getattr(args, key)}
             output(client.request("PATCH", f"/stations/{args.station_id}", body)[0])

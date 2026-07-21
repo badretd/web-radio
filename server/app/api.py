@@ -25,6 +25,7 @@ from .models import (
     Membership,
     Role,
     CatalogShuffleConfig,
+    BroadcastState,
     ScheduleDraft,
     ScheduleRevision,
     ScheduleItem,
@@ -74,6 +75,8 @@ from .schemas import (
     ScheduleValidation,
     CatalogShuffleUpdate,
     CatalogShuffleView,
+    BroadcastControlRequest,
+    BroadcastControlView,
     HistoryEvent,
     MetricsResponse,
     PublicNowPlaying,
@@ -677,7 +680,63 @@ def validate_schedule_draft(station_id: uuid.UUID, principal: Principal = Depend
 def publish_schedule_draft(station_id: uuid.UUID, body: SchedulePublishRequest,
                            principal: Principal = Depends(current_principal), db: Session = Depends(get_db)) -> ScheduleResponse:
     require_station_role(db, station_id, principal.user.id, Role.scheduler)
-    return schedule_view(publish_schedule(db, station_id, principal.user.id, body.emergency), utcnow())
+    revision = publish_schedule(db, station_id, principal.user.id, body.emergency)
+    state = db.get(BroadcastState, station_id)
+    if state is not None:
+        state.stopped = False
+        state.offset_ms = 0
+        state.last_action = "resume"
+        state.effective_at = utcnow()
+        db.commit()
+    return schedule_view(revision, utcnow())
+
+
+@router.post("/stations/{station_id}/broadcast/control", response_model=BroadcastControlView)
+def control_broadcast(station_id: uuid.UUID, body: BroadcastControlRequest,
+                      principal: Principal = Depends(current_principal),
+                      db: Session = Depends(get_db)) -> BroadcastControlView:
+    require_station_role(db, station_id, principal.user.id, Role.scheduler)
+    state = db.get(BroadcastState, station_id) or BroadcastState(
+        station_id=station_id, stopped=False, offset_ms=0, last_action="resume",
+        effective_at=utcnow())
+    now = utcnow()
+    state.stopped = body.action == "stop"
+    if body.action in {"resume", "next", "skip"}:
+        state.stopped = False
+    if body.action == "skip":
+        state.offset_ms += body.seconds * 1000
+    elif body.action == "next":
+        revision = db.scalar(select(ScheduleRevision).where(
+            ScheduleRevision.station_id == station_id,
+            ScheduleRevision.covered_to > now).order_by(ScheduleRevision.revision.desc()).limit(1))
+        if revision is not None:
+            virtual_now = now + timedelta(milliseconds=state.offset_ms)
+            following = next((item for item in revision.items if item.starts_at.replace(
+                tzinfo=timezone.utc) > virtual_now), None)
+            if following is not None:
+                state.offset_ms = max(0, int((following.starts_at.replace(
+                    tzinfo=timezone.utc) - now).total_seconds() * 1000))
+    state.last_action = body.action
+    state.effective_at = now
+    db.add(state)
+    audit(db, "broadcast." + body.action, "station", actor_user_id=principal.user.id,
+          station_id=station_id, target_id=station_id, details={"seconds": body.seconds})
+    db.commit()
+    return BroadcastControlView(station_id=station_id,
+                                status="stopped" if state.stopped else "broadcasting",
+                                action=body.action, effective_at=now)
+
+
+@router.get("/stations/{station_id}/broadcast/control", response_model=BroadcastControlView)
+def get_broadcast_control(station_id: uuid.UUID,
+                          principal: Principal = Depends(current_principal),
+                          db: Session = Depends(get_db)) -> BroadcastControlView:
+    require_station_role(db, station_id, principal.user.id, Role.listener)
+    state = db.get(BroadcastState, station_id)
+    return BroadcastControlView(station_id=station_id,
+        status="stopped" if state and state.stopped else "broadcasting",
+        action=state.last_action if state else "resume",
+        effective_at=state.effective_at if state else utcnow())
 
 
 @router.put("/stations/{station_id}/schedule/catalog-shuffle", response_model=CatalogShuffleView)
@@ -740,12 +799,13 @@ def get_catalog_shuffle(
                               revision=revision.revision if revision else None)
 
 
-def schedule_view(revision: ScheduleRevision, now: datetime) -> ScheduleResponse:
+def schedule_view(revision: ScheduleRevision, now: datetime, offset_ms: int = 0) -> ScheduleResponse:
     def as_utc(value: datetime) -> datetime:
         return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
+    shift = timedelta(milliseconds=offset_ms)
     items = [ScheduleItemView(
-        asset_id=item.asset_id, position=item.position, starts_at=as_utc(item.starts_at),
+        asset_id=item.asset_id, position=item.position, starts_at=as_utc(item.starts_at) - shift,
         duration_ms=item.duration_ms, cue_in_ms=item.cue_in_ms, cue_out_ms=item.cue_out_ms,
         notes=item.notes, asset=ManifestAsset(asset_id=item.asset_id, **item.asset_snapshot)
     ) for item in revision.items]
@@ -789,7 +849,8 @@ def get_schedule(station_id: uuid.UUID, response: Response,
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag})
     response.headers["ETag"] = etag
-    return schedule_view(revision, utcnow())
+    state = db.get(BroadcastState, station_id)
+    return schedule_view(revision, utcnow(), state.offset_ms if state else 0)
 
 
 def public_station(db: Session, station_id: uuid.UUID) -> Station:
@@ -810,6 +871,11 @@ def public_stations(db: Session = Depends(get_db)) -> list[PublicStationView]:
 def public_now_playing(station_id: uuid.UUID, db: Session = Depends(get_db)) -> PublicNowPlaying:
     station = public_station(db, station_id)
     now = utcnow()
+    state = db.get(BroadcastState, station_id)
+    if state is not None and state.stopped:
+        return PublicNowPlaying(station=PublicStationView(id=station.id, name=station.name,
+            slug=station.slug, timezone=station.timezone), server_time=now, revision=0,
+            current_item=None, next_item=None)
     revision = db.scalar(select(ScheduleRevision).where(
         ScheduleRevision.station_id == station_id, ScheduleRevision.covered_from <= now,
         ScheduleRevision.covered_to > now).order_by(ScheduleRevision.revision.desc()).limit(1))
@@ -820,7 +886,7 @@ def public_now_playing(station_id: uuid.UUID, db: Session = Depends(get_db)) -> 
         if config.next_starts_at.replace(tzinfo=timezone.utc) < now:
             config.next_starts_at = now
         revision = extend_catalog_shuffle(db, config, now + timedelta(days=config.horizon_days))
-    view = schedule_view(revision, now)
+    view = schedule_view(revision, now, state.offset_ms if state else 0)
     return PublicNowPlaying(
         station=PublicStationView(id=station.id, name=station.name, slug=station.slug, timezone=station.timezone),
         server_time=now, revision=revision.revision,

@@ -32,13 +32,13 @@ the product must not be described as a way to evade copyright rules.
 
 ## Terminology
 
-| Term | Meaning |
-| --- | --- |
-| Station | One radio configuration, membership list, catalog, and schedule. |
-| Asset | A locally stored track, voice drop, jingle, or silence placeholder. |
-| Catalog | Server-side metadata and hashes for a station's assets. |
-| Manifest | Versioned snapshot used to reconcile local files with the catalog. |
-| Schedule item | An asset placed on an absolute UTC timeline. |
-| Schedule revision | Immutable published snapshot of a time range. |
-| Device | A registered player installation belonging to one user. |
-| Playback session | A device's bounded period of listening to one station. |
+| Term              | Meaning                                                             |
+| ----------------- | ------------------------------------------------------------------- |
+| Station           | One radio configuration, membership list, catalog, and schedule.    |
+| Asset             | A locally stored track, voice drop, jingle, or silence placeholder. |
+| Catalog           | Server-side metadata and hashes for a station's assets.             |
+| Manifest          | Versioned snapshot used to reconcile local files with the catalog.  |
+| Schedule item     | An asset placed on an absolute UTC timeline.                        |
+| Schedule revision | Immutable published snapshot of a time range.                       |
+| Device            | A registered player installation belonging to one user.             |
+| Playback session  | A device's bounded period of listening to one station.              |

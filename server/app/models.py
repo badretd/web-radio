@@ -180,6 +180,15 @@ class ScheduleDraft(TimestampMixin, Base):
     items: Mapped[list] = mapped_column(JSON, default=list)
 
 
+class BroadcastState(TimestampMixin, Base):
+    __tablename__ = "broadcast_states"
+    station_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("stations.id", ondelete="RESTRICT"), primary_key=True)
+    stopped: Mapped[bool] = mapped_column(default=False)
+    offset_ms: Mapped[int] = mapped_column(Integer, default=0)
+    last_action: Mapped[str] = mapped_column(String(20), default="resume")
+    effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class CatalogShuffleConfig(TimestampMixin, Base):
     __tablename__ = "catalog_shuffle_configs"
     station_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("stations.id", ondelete="RESTRICT"), primary_key=True)
