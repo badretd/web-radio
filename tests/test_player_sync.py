@@ -7,7 +7,7 @@ import pytest
 from player.core.audio import (FfplayBackend, LocalAudioAdapter, ShuffleCycle,
                                create_audio_backend, directory_audio_files)
 from player.core.sync import PlaybackTarget, RevisionSelector, SynchronizedClock, Timeline, parse_utc
-from player.core.display import spectrum_bands
+from player.core.display import TerminalVisualizer, spectrum_bands
 
 
 class FakeTime:
@@ -36,6 +36,23 @@ def test_spectrum_bands_uses_real_pcm_energy_and_timeline_exposes_next_item():
         {"asset_id": "two", "starts_at": (start + timedelta(seconds=1)).isoformat(), "duration_ms": 1000},
     ]})
     assert timeline.next_item(start + timedelta(milliseconds=500))["asset_id"] == "two"
+
+
+def test_terminal_visualizer_erases_stale_text_between_frames(monkeypatch):
+    class TerminalStream:
+        def __init__(self): self.value = ""
+        def isatty(self): return True
+        def write(self, value): self.value += value
+        def flush(self): pass
+
+    stream = TerminalStream()
+    monkeypatch.setattr("player.core.display.shutil.which", lambda name: "ffmpeg")
+    monkeypatch.setattr("player.core.display.shutil.get_terminal_size", lambda fallback: (80, 24))
+    visualizer = TerminalVisualizer(stream=stream, band_count=8)
+    visualizer.target = PlaybackTarget(mode="silence")
+    visualizer._render([0.0] * 8)
+    assert "\x1b[H\x1b[J" in stream.value
+    visualizer.close()
 
 
 def test_two_skewed_players_align_and_wall_adjustment_does_not_move_timeline():

@@ -67,6 +67,9 @@ def test_web_pages_are_available_and_private_audio_is_hidden(client, station):
     assert "item.asset_id}:${item.starts_at}" in player_script
     assert "Audio took too long to load" in player_script
     assert "audio.playbackRate" in player_script
+    assert "if(audio.ended)return" in player_script
+    assert "Waiting for next track" in player_script
+    assert "audio.onended=()=>sync(true)" not in player_script
     assert "visibilitychange" in player_script
     assert client.get(f"/api/v1/public/stations/{station[1]['id']}/now").status_code == 404
 

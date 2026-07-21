@@ -75,6 +75,34 @@ def test_schedule_derives_each_start_from_previous_track(client, station):
     assert parse(items[2]["starts_at"]) == starts + timedelta(seconds=20)
 
 
+def test_schedule_honors_explicit_gaps_and_rejects_backwards_starts(client, station):
+    owner, radio = station
+    asset_id = _publish_asset(client, radio, owner)
+    url = f"/api/v1/stations/{radio['id']}/schedule/draft"
+    starts = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(minutes=10)
+    gap_start = starts + timedelta(seconds=30)
+    etag = client.get(url, headers=owner["headers"]).headers["etag"]
+    body = {"items": [
+        {"asset_id": asset_id, "starts_at": starts.isoformat()},
+        {"asset_id": asset_id, "starts_at": gap_start.isoformat()},
+    ]}
+    assert client.put(url, headers={**owner["headers"], "If-Match": etag}, json=body).status_code == 200
+    published = client.post(url + ":publish", headers=owner["headers"], json={})
+    assert published.status_code == 201
+    assert datetime.fromisoformat(published.json()["items"][1]["starts_at"].replace("Z", "+00:00")) == gap_start
+
+    draft = client.get(url, headers=owner["headers"])
+    backwards = {"items": [
+        {"asset_id": asset_id, "starts_at": starts.isoformat()},
+        {"asset_id": asset_id, "starts_at": (starts + timedelta(seconds=5)).isoformat()},
+    ]}
+    assert client.put(url, headers={**owner["headers"], "If-Match": draft.headers["etag"]},
+                      json=backwards).status_code == 200
+    validation = client.post(url + ":validate", headers=owner["headers"]).json()
+    assert validation["valid"] is False
+    assert validation["errors"] == [{"position": 1, "code": "schedule_overlap"}]
+
+
 def test_catalog_shuffle_publishes_no_repeat_cycles_and_auto_extends(client, station):
     owner, radio = station
     assets = []

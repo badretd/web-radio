@@ -111,7 +111,9 @@ class TerminalVisualizer:
                   f"Time: {progress}    Station: {'online' if self.connected else 'offline (cached timeline)'}"
                   f"    Local: {datetime.now().astimezone().strftime('%H:%M:%S')}",
                   "Ctrl+C to stop"]
-        self.stream.write("\x1b[H" + "\n".join(rows + footer))
+        # Erase the remainder of the alternate screen. A shorter title or
+        # status line must not leave characters from the previous frame.
+        self.stream.write("\x1b[H\x1b[J" + "\n".join(rows + footer))
         self.stream.flush()
 
     def set_connected(self, connected: bool) -> None:

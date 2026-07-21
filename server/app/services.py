@@ -235,6 +235,12 @@ def validate_schedule(db: Session, station_id: uuid.UUID, items: list[ScheduleDr
     cursor = starts_at or utcnow()
     catalog = latest_catalog(db, station_id)
     for position, item in enumerate(items):
+        if item.starts_at is not None:
+            requested_start = item.starts_at.astimezone(timezone.utc)
+            if requested_start < cursor:
+                errors.append({"position": position, "code": "schedule_overlap"})
+                continue
+            cursor = requested_start
         if item.block_type == "pause":
             cursor += timedelta(milliseconds=item.pause_ms or 0)
             continue
