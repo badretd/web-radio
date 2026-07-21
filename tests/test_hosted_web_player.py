@@ -2,6 +2,11 @@ from datetime import datetime, timedelta, timezone
 import io
 import wave
 
+from sqlalchemy import func, select
+
+from server.app.models import (Asset, CatalogEntry, CatalogVersion, Membership,
+                               PublicPlaybackEvent, ScheduleItem, ScheduleRevision)
+
 
 def wav_bytes() -> bytes:
     output = io.BytesIO()
@@ -59,9 +64,11 @@ def test_web_pages_are_available_and_private_audio_is_hidden(client, station):
     assert client.get("/admin").status_code == 200
     assert "Web Radio" in client.get("/").text
     assert 'id="volume"' in client.get("/").text
+    assert 'id="clearStation"' in client.get("/admin").text
     admin_script = client.get("/static/admin.js").text
     assert "sessionStorage" not in admin_script
     assert "browser_session:true" in admin_script
+    assert "`/stations/${stationId}/content`" in admin_script
     assert "[hidden]{display:none!important}" in client.get("/static/enhancements.css").text
     player_script = client.get("/static/player.js").text
     assert "item.asset_id}:${item.starts_at}" in player_script
@@ -71,7 +78,10 @@ def test_web_pages_are_available_and_private_audio_is_hidden(client, station):
     assert "async function crossBoundary()" in player_script
     assert "setTimeout(crossBoundary" in player_script
     assert "Waiting for next track" in player_script
+    assert "setConnection('Waiting for next track',true);crossBoundary()" in player_script
     assert "audio.onended=()=>sync(true)" not in player_script
+    enhancements = client.get("/static/enhancements.css").text
+    assert "nav button.active{background:#183b35;color:#67efdc}" in enhancements
     assert "visibilitychange" in player_script
     assert client.get(f"/api/v1/public/stations/{station[1]['id']}/now").status_code == 404
 
@@ -101,3 +111,41 @@ def test_public_listener_identity_survives_new_playback_sessions(client, station
                          headers=owner["headers"]).json()
     assert metrics["unique_listeners"] == 1
     assert metrics["clients"]["web"]["unique_listeners"] == 1
+
+
+def test_owner_can_clear_station_content_without_deleting_station(
+        client, station, settings, db_factory):
+    owner, radio = station
+    station_id = radio["id"]
+    uploaded = client.post(
+        f"/api/v1/stations/{station_id}/catalog/uploads:publish",
+        headers=owner["headers"], data={"rights_declared": "true"},
+        files=[("files", ("song.wav", wav_bytes(), "audio/wav"))])
+    asset_id = uploaded.json()["assets"][0]["asset_id"] if "assets" in uploaded.json() else client.get(
+        f"/api/v1/stations/{station_id}/catalog/manifest", headers=owner["headers"]).json()["assets"][0]["asset_id"]
+    draft_url = f"/api/v1/stations/{station_id}/schedule/draft"
+    etag = client.get(draft_url, headers=owner["headers"]).headers["etag"]
+    starts_at = datetime.now(timezone.utc).isoformat()
+    assert client.put(draft_url, headers={**owner["headers"], "If-Match": etag}, json={
+        "items": [{"asset_id": asset_id, "starts_at": starts_at, "duration_ms": 1000}]
+    }).status_code == 200
+    assert client.post(draft_url + ":publish", headers=owner["headers"], json={}).status_code == 201
+    assert client.patch(f"/api/v1/stations/{station_id}/public", headers=owner["headers"],
+                        json={"public": True}).status_code == 200
+    assert client.post(f"/api/v1/public/stations/{station_id}/events", json={
+        "session_id": "clear-test", "event_type": "heartbeat",
+        "client_time": starts_at, "position_ms": 0,
+    }).status_code == 202
+
+    response = client.delete(f"/api/v1/stations/{station_id}/content", headers=owner["headers"])
+    assert response.status_code == 204
+    preserved = client.get(f"/api/v1/stations/{station_id}", headers=owner["headers"])
+    assert preserved.status_code == 200 and preserved.json()["public"] is True
+    assert client.get(f"/api/v1/stations/{station_id}/catalog/manifest",
+                      headers=owner["headers"]).status_code == 404
+    assert not list(settings.audio_storage_path.rglob("*.*"))
+    with db_factory() as db:
+        for model in (Asset, CatalogEntry, CatalogVersion, ScheduleItem,
+                      ScheduleRevision, PublicPlaybackEvent):
+            assert db.scalar(select(func.count()).select_from(model)) == 0
+        assert db.scalar(select(func.count()).select_from(Membership)) == 1

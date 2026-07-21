@@ -68,6 +68,7 @@ the requested range, item snapshots, server time, and revision ETag. Limit range
 | GET | `/stations/{station_id}/metrics` | Admin aggregates. |
 | GET | `/stations/{station_id}/metrics/me` | Listener's own history. |
 | POST | `/stations/{station_id}/catalog/uploads:publish` | Upload and publish hosted audio (admin, multipart). |
+| DELETE | `/stations/{station_id}/content` | Permanently clear catalog, schedules, hosted audio, and playback data (owner). |
 | PATCH | `/stations/{station_id}/public` | Enable or disable anonymous listening. |
 | GET | `/public/stations` | List public stations anonymously. |
 | GET | `/public/stations/{id}/now` | Current and next public track. |

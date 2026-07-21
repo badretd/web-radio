@@ -34,6 +34,8 @@ from .models import (
     PublicPlaybackEvent,
     Asset,
     AssetStatus,
+    CatalogEntry,
+    CatalogVersion,
     Station,
     User,
     utcnow,
@@ -378,6 +380,41 @@ def delete_station(station_id: uuid.UUID, principal: Principal = Depends(current
         db.execute(delete(model).where(model.station_id == station_id))
     db.execute(delete(AuditEvent).where(AuditEvent.station_id == station_id))
     db.delete(station); db.commit()
+
+
+@router.delete("/stations/{station_id}/content", status_code=204)
+def clear_station_content(station_id: uuid.UUID,
+                          principal: Principal = Depends(current_principal),
+                          db: Session = Depends(get_db),
+                          app_settings: Settings = Depends(get_settings)) -> None:
+    """Permanently clear broadcast content while preserving the station and access control."""
+    require_station_role(db, station_id, principal.user.id, Role.owner)
+    root = app_settings.audio_storage_path.resolve()
+    storage_paths = []
+    for storage_key in db.scalars(select(Asset.storage_key).where(
+            Asset.station_id == station_id, Asset.storage_key.is_not(None))):
+        path = (root / storage_key).resolve()
+        if root in path.parents:
+            storage_paths.append(path)
+
+    revision_ids = select(ScheduleRevision.id).where(ScheduleRevision.station_id == station_id)
+    catalog_ids = select(CatalogVersion.id).where(CatalogVersion.station_id == station_id)
+    db.execute(delete(PlaybackEvent).where(PlaybackEvent.station_id == station_id))
+    db.execute(delete(PublicPlaybackEvent).where(PublicPlaybackEvent.station_id == station_id))
+    db.execute(delete(PlaybackSession).where(PlaybackSession.station_id == station_id))
+    db.execute(delete(ScheduleItem).where(ScheduleItem.schedule_revision_id.in_(revision_ids)))
+    db.execute(delete(ScheduleRevision).where(ScheduleRevision.station_id == station_id))
+    db.execute(delete(CatalogEntry).where(CatalogEntry.catalog_version_id.in_(catalog_ids)))
+    db.execute(delete(CatalogVersion).where(CatalogVersion.station_id == station_id))
+    db.execute(delete(Asset).where(Asset.station_id == station_id))
+    for model in (ScheduleDraft, BroadcastState, CatalogShuffleConfig):
+        db.execute(delete(model).where(model.station_id == station_id))
+    audit(db, "station.content_cleared", "station", actor_user_id=principal.user.id,
+          station_id=station_id, target_id=station_id)
+    db.commit()
+
+    for path in storage_paths:
+        path.unlink(missing_ok=True)
 
 
 @router.patch("/stations/{station_id}/public", response_model=StationView)
