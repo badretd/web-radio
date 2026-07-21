@@ -67,6 +67,9 @@ def test_web_pages_are_available_and_private_audio_is_hidden(client, station):
     assert "item.asset_id}:${item.starts_at}" in player_script
     assert "Audio took too long to load" in player_script
     assert "audio.playbackRate" in player_script
+    assert "await loadItem(activeItem())" not in player_script
+    assert "recoveryPosition=safePosition(item,expectedPosition(item))" in player_script
+    assert "audio.onplaying=()=>{clearTimeout(stallTimer);recoveryAttempts=0" not in player_script
     assert "if(audio.ended)return" in player_script
     assert "Waiting for next track" in player_script
     assert "audio.onended=()=>sync(true)" not in player_script
